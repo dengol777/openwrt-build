@@ -28,11 +28,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
-      - name: Checkout build configuration
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android \
@@ -143,7 +138,7 @@ jobs:
           set -eu
           TARGET="bin/targets/qualcommax/ipq807x"
           SYSUPGRADE="$(find "$TARGET" -maxdepth 1 -type f -name '*xiaomi_ax3600*sysupgrade.bin' -print -quit)"
-          FACTORY="$(find "$TARGET" -maxdepth 1 -type f -name 'initramfs-factory.ubi' -print -quit)"
+          FACTORY="$(find "$TARGET" -maxdepth 1 -type f -name '*initramfs-factory.ubi' -print -quit)"
           MANIFEST="$(find "$TARGET" -maxdepth 1 -type f -name '*xiaomi_ax3600*.manifest' -print -quit)"
 
           test -n "$SYSUPGRADE"
