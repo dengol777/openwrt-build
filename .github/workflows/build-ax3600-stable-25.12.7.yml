@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ax3600-stable-25.12.7
+  group: ax3600-stable-25.12.7-clean
   cancel-in-progress: true
 
 jobs:
