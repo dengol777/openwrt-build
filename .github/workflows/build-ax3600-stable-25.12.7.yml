@@ -62,8 +62,8 @@ jobs:
       - name: Update official pinned feeds
         working-directory: openwrt
         run: |
-          ./scripts/feeds update -a
-          ./scripts/feeds install luci-ssl-openssl luci-i18n-base-ru luci-i18n-firewall-ru
+          ./scripts/feeds update luci
+          ./scripts/feeds install -p luci luci-ssl-openssl luci-i18n-base-ru luci-i18n-firewall-ru
 
       - name: Configure AX3600, Russian LuCI and ZRAM
         working-directory: openwrt
