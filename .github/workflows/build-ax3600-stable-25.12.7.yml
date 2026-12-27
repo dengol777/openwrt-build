@@ -1,0 +1,227 @@
+name: Build OpenWrt Stable 25.12.7 - Xiaomi AX3600
+
+on:
+  push:
+    branches:
+      - stable-25.12.7
+  workflow_dispatch:
+    inputs:
+      build_jobs:
+        description: "Parallel compilation jobs (2 recommended)"
+        required: false
+        default: "2"
+        type: choice
+        options:
+          - "2"
+          - "3"
+          - "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ax3600-stable-25.12.7
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout build configuration
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android \
+            /opt/ghc /usr/local/share/powershell /usr/local/.ghcup \
+            /usr/share/swift
+          docker system prune -af || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev \
+            python3-setuptools rsync unzip zlib1g-dev file wget curl \
+            ccache xsltproc time python3 python3-pyelftools python3-yaml \
+            libelf-dev
+
+      - name: Clone official OpenWrt 25.12.7
+        env:
+          OPENWRT_COMMIT: 9b2171e9c4934faed2e074f9075c26686b55b505
+        run: |
+          git init openwrt
+          cd openwrt
+          git remote add origin https://github.com/openwrt/openwrt.git
+          git fetch --no-tags --depth=1 origin "$OPENWRT_COMMIT"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
+          echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "SOURCE_TAG=v25.12.7" >> "$GITHUB_ENV"
+
+      - name: Update official pinned feeds
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure AX3600, Russian LuCI and ZRAM
+        working-directory: openwrt
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_qualcommax=y
+          CONFIG_TARGET_qualcommax_ipq807x=y
+          CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y
+
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+
+          CONFIG_PACKAGE_dropbear=y
+          CONFIG_PACKAGE_luci-ssl-openssl=y
+          CONFIG_PACKAGE_luci-i18n-base-ru=y
+          CONFIG_PACKAGE_luci-i18n-firewall-ru=y
+
+          CONFIG_PACKAGE_kmod-zram=y
+          CONFIG_PACKAGE_zram-swap=y
+          CONFIG_KERNEL_ZRAM_BACKEND_LZO=y
+          CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y
+          CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y
+          CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y
+          EOF
+
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/99-ax3600-defaults <<'EOF'
+          #!/bin/sh
+          uci -q get system.@system[0] >/dev/null || exit 0
+          uci set system.@system[0].zram_comp_algo='zstd'
+          uci commit system
+          uci -q get luci.main >/dev/null || uci set luci.main=core
+          uci set luci.main.lang='ru'
+          uci commit luci
+          /etc/init.d/zram enable
+          exit 0
+          EOF
+          chmod 0755 files/etc/uci-defaults/99-ax3600-defaults
+
+          make defconfig
+
+          grep -q '^CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-ssl-openssl=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-base-ru=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-firewall-ru=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-zram=y$' .config
+          grep -q '^CONFIG_PACKAGE_zram-swap=y$' .config
+          grep -q '^CONFIG_KERNEL_ZRAM_BACKEND_LZO=y$' .config
+          grep -q '^CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y$' .config
+          grep -q '^CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y$' .config
+          grep -q '^CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y$' .config
+          grep -q '^CONFIG_TARGET_ROOTFS_INITRAMFS=y$' .config
+
+          cp .config ../resolved-config
+          cp feeds.conf.default ../feeds.conf.default
+
+      - name: Download package sources
+        working-directory: openwrt
+        run: make download -j8
+
+      - name: Compile firmware
+        working-directory: openwrt
+        env:
+          BUILD_JOBS: ${{ github.event.inputs.build_jobs || '2' }}
+        run: |
+          set -o pipefail
+          make -j"${BUILD_JOBS}" V=s 2>&1 | tee ../compile.log
+
+      - name: Verify firmware, kernel and required packages
+        if: success()
+        working-directory: openwrt
+        run: |
+          set -eu
+          TARGET="bin/targets/qualcommax/ipq807x"
+          SYSUPGRADE="$(find "$TARGET" -maxdepth 1 -type f -name '*xiaomi_ax3600*sysupgrade.bin' -print -quit)"
+          FACTORY="$(find "$TARGET" -maxdepth 1 -type f -name 'initramfs-factory.ubi' -print -quit)"
+          MANIFEST="$(find "$TARGET" -maxdepth 1 -type f -name '*xiaomi_ax3600*.manifest' -print -quit)"
+
+          test -n "$SYSUPGRADE"
+          test -s "$SYSUPGRADE"
+          test -n "$FACTORY"
+          test -s "$FACTORY"
+          test -n "$MANIFEST"
+          test -s "$MANIFEST"
+
+          require_package() {
+            if ! grep -Eq "^$1[[:space:]]+-" "$MANIFEST"; then
+              echo "ERROR: required package missing from manifest: $1"
+              exit 1
+            fi
+          }
+
+          require_package kernel
+          require_package dropbear
+          require_package luci-ssl-openssl
+          require_package luci-i18n-base-ru
+          require_package luci-i18n-firewall-ru
+          require_package kmod-zram
+          require_package zram-swap
+          require_package kmod-lib-lzo
+          require_package kmod-lib-lz4
+          require_package kmod-lib-zstd
+
+          grep -Eq '^kernel - 6\.12\.' "$MANIFEST"
+          grep -q '^CONFIG_LINUX_6_12=y$' .config
+          grep -q '^CONFIG_KERNEL_ZRAM_BACKEND_LZO=y$' .config
+          grep -q '^CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y$' .config
+          grep -q '^CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y$' .config
+          grep -q '^CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y$' .config
+
+          mkdir -p ../output
+          cp "$SYSUPGRADE" "$FACTORY" "$MANIFEST" ../output/
+          cp .config ../output/dot-config
+          cp "$TARGET/config.buildinfo" "$TARGET/feeds.buildinfo" \
+             "$TARGET/version.buildinfo" ../output/
+          echo "Verified sysupgrade: $SYSUPGRADE"
+          echo "Verified factory: $FACTORY"
+          grep '^kernel - ' "$MANIFEST"
+
+      - name: Collect build logs and metadata
+        if: always()
+        run: |
+          mkdir -p output
+          TARGET=openwrt/bin/targets/qualcommax/ipq807x
+          if [ -d "$TARGET" ]; then
+            find "$TARGET" -maxdepth 1 -type f \
+              \( -name '*xiaomi_ax3600*' -o -name 'sha256sums' \
+                 -o -name 'profiles.json' -o -name 'config.buildinfo' \
+                 -o -name 'feeds.buildinfo' -o -name 'version.buildinfo' \) \
+              -exec cp -n -v {} output/ \; || true
+          fi
+          [ ! -f resolved-config ] || cp -n resolved-config output/dot-config
+          [ ! -f feeds.conf.default ] || cp -n feeds.conf.default output/
+          [ ! -f compile.log ] || cp compile.log output/
+          {
+            echo "Source: OpenWrt official v25.12.7"
+            echo "Source commit: ${SOURCE_COMMIT:-unknown}"
+            echo "Target: qualcommax/ipq807x"
+            echo "Device profile: xiaomi_ax3600"
+            echo "Kernel series: Linux 6.12"
+            echo "LuCI: HTTPS (OpenSSL), Russian base and firewall translations"
+            echo "ZRAM backends: ZSTD, LZ4, LZO"
+            echo "ZRAM default: ZSTD (set on first boot)"
+            echo "PPE-NSS: not included"
+          } > output/build-info.txt
+          if compgen -G 'output/*' >/dev/null; then
+            (cd output && sha256sum * > SHA256SUMS)
+          fi
+
+      - name: Upload firmware and audit files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-stable-25.12.7-xiaomi-ax3600
+          path: output/
+          if-no-files-found: warn
+          retention-days: 30
