@@ -55,6 +55,18 @@ jobs:
                -o -name '0981-1-qca-skb_recycler-support.patch' \) \
             -exec cp -v {} openwrt/target/linux/qualcommax/patches-6.12/ \;
 
+          # Linux 6.12.122 renamed the IPv4 header reference in vxlan_xmit_one.
+          # Rebase the Qosmio VXLAN skb_iif hunk to the official source context.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/target/linux/qualcommax/patches-6.12/0603-5-qca-nss-clients-add-vxlan-support.patch")
+          s = p.read_text()
+          old = "tos = ip_tunnel_ecn_encap(tos, old_iph, skb);"
+          new = "tos = ip_tunnel_ecn_encap(tos, ip_hdr(skb), skb);"
+          assert s.count(old) == 1, f"Expected one IPv4 VXLAN context, found {s.count(old)}"
+          p.write_text(s.replace(old, new))
+          PY
+
           mkdir -p openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom
           cp qosmio/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8071-ax3600.dtsi \
              openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/
