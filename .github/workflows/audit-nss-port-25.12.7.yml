@@ -1,0 +1,136 @@
+name: Audit NSS patch compatibility - OpenWrt 25.12.7 AX3600
+
+on:
+  push:
+    branches:
+      - nss-port-25.12.7
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ax3600-nss-port-audit
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev \
+            python3-setuptools rsync unzip zlib1g-dev file wget curl \
+            xsltproc python3 python3-pyelftools python3-yaml libelf-dev
+
+      - name: Clone pinned OpenWrt and Qosmio sources
+        env:
+          OPENWRT_COMMIT: 9b2171e9c4934faed2e074f9075c26686b55b505
+          QOSMIO_COMMIT: d6848fa2ea00193b5b7d3973e3990da7f608027c
+        run: |
+          set -eux
+          git clone --no-checkout https://github.com/openwrt/openwrt.git openwrt
+          git -C openwrt fetch --no-tags --depth=1 origin "$OPENWRT_COMMIT"
+          git -C openwrt checkout --detach FETCH_HEAD
+          test "$(git -C openwrt rev-parse HEAD)" = "$OPENWRT_COMMIT"
+
+          git clone --no-checkout https://github.com/qosmio/openwrt-ipq.git qosmio
+          git -C qosmio fetch --no-tags --depth=1 origin "$QOSMIO_COMMIT"
+          git -C qosmio checkout --detach FETCH_HEAD
+          test "$(git -C qosmio rev-parse HEAD)" = "$QOSMIO_COMMIT"
+
+      - name: Stage NSS kernel and ath11k patch sets
+        run: |
+          set -eux
+          mkdir -p openwrt/target/linux/qualcommax/patches-6.12
+          find qosmio/target/linux/qualcommax/patches-6.12 -maxdepth 1 -type f \
+            \( -name '0600-*.patch' -o -name '0602-*.patch' \
+               -o -name '0603-*.patch' -o -name '0604-*.patch' \
+               -o -name '0605-*.patch' -o -name '0606-*.patch' \
+               -o -name '0607-*.patch' -o -name '0981-1-qca-skb_recycler-support.patch' \) \
+            -exec cp -v {} openwrt/target/linux/qualcommax/patches-6.12/ \;
+
+          mkdir -p openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom
+          cp qosmio/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8071-ax3600.dtsi \
+             openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/
+          cp qosmio/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8074-nss.dtsi \
+             openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/
+
+          for f in \
+            include/net/netfilter/nf_conntrack_dscpremark_ext.h \
+            include/uapi/linux/tc_act/tc_nss_mirred.h \
+            net/core/skbuff_debug.c net/core/skbuff_debug.h \
+            net/core/skbuff_notifier.c net/core/skbuff_notifier.h \
+            net/core/skbuff_recycle.c net/core/skbuff_recycle.h \
+            net/netfilter/nf_conntrack_dscpremark_ext.c; do
+            mkdir -p "openwrt/target/linux/qualcommax/files/$(dirname "$f")"
+            cp "qosmio/target/linux/qualcommax/files/$f" \
+               "openwrt/target/linux/qualcommax/files/$f"
+          done
+
+          grep -q '^CONFIG_SKB_RECYCLER=y$' openwrt/target/linux/qualcommax/config-6.12 || \
+            echo 'CONFIG_SKB_RECYCLER=y' >> openwrt/target/linux/qualcommax/config-6.12
+          grep -q '^CONFIG_SKB_RECYCLER_MULTI_CPU=y$' openwrt/target/linux/qualcommax/config-6.12 || \
+            echo 'CONFIG_SKB_RECYCLER_MULTI_CPU=y' >> openwrt/target/linux/qualcommax/config-6.12
+
+      - name: Stage NSS mac80211 and ath11k patches
+        run: |
+          set -eux
+          cp -a qosmio/package/kernel/mac80211/patches/nss \
+            openwrt/package/kernel/mac80211/patches/
+          for f in disable_mesh_chksum_ath11k.hotplug nss_diag.sh pbuf.uci qca-nss-pbuf.init; do
+            cp "qosmio/package/kernel/mac80211/files/$f" \
+               openwrt/package/kernel/mac80211/files/
+          done
+
+          cp qosmio/package/kernel/mac80211/Makefile openwrt/package/kernel/mac80211/Makefile
+          sed -i 's/^PKG_VERSION:=6\.18\.26$/PKG_VERSION:=6.18.67/' \
+            openwrt/package/kernel/mac80211/Makefile
+          sed -i 's/^PKG_HASH:=2ad578c6cae22f192fefd44e1449725228d4109ee781998b41dcbae872554968$/PKG_HASH:=6c73e62e94ac5c8fcf3c7494a3692744cc4dd3dfe8da2a22539639ef7f39c70e/' \
+            openwrt/package/kernel/mac80211/Makefile
+          grep -qx 'PKG_VERSION:=6.18.67' openwrt/package/kernel/mac80211/Makefile
+          grep -qx 'PKG_HASH:=6c73e62e94ac5c8fcf3c7494a3692744cc4dd3dfe8da2a22539639ef7f39c70e' \
+            openwrt/package/kernel/mac80211/Makefile
+
+      - name: Configure Xiaomi AX3600
+        working-directory: openwrt
+        run: |
+          set -eux
+          cat > .config <<'EOF'
+          CONFIG_TARGET_qualcommax=y
+          CONFIG_TARGET_qualcommax_ipq807x=y
+          CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y
+          CONFIG_PACKAGE_kmod-mac80211=y
+          CONFIG_PACKAGE_kmod-cfg80211=y
+          CONFIG_PACKAGE_kmod-ath11k=y
+          EOF
+          make defconfig
+          grep -q '^CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y$' .config
+
+      - name: Prepare kernel and apply NSS kernel patches
+        working-directory: openwrt
+        run: |
+          set -o pipefail
+          make tools/install -j2 V=s 2>&1 | tee ../kernel-prepare.log
+          make target/linux/prepare V=s 2>&1 | tee -a ../kernel-prepare.log
+
+      - name: Prepare mac80211 and apply NSS ath11k patches
+        working-directory: openwrt
+        run: |
+          set -o pipefail
+          make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+
+      - name: Upload audit logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nss-port-25.12.7-patch-audit
+          path: |
+            kernel-prepare.log
+            mac80211-prepare.log
+          if-no-files-found: warn
+          retention-days: 14
