@@ -280,7 +280,7 @@ jobs:
 
           start = s.index("@@ -2879,7 +2891,9")
           end = s.index("@@ -4675", start)
-          hunk = """@@ -3033,3 +3033,5 @@ static struct sk_buff *ieee80211_build_hdr
+          hunk = """@@ -3033,2 +3033,4 @@ static struct sk_buff *ieee80211_build_hdr
           	if (unlikely(!multicast &&
           -	     (sk_requests_wifi_status(skb->sk) || cookie)))
           +	     (sk_requests_wifi_status(skb->sk) || cookie) &&
