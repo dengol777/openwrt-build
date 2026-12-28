@@ -43,7 +43,7 @@ jobs:
           git -C qosmio checkout --detach FETCH_HEAD
           test "$(git -C qosmio rev-parse HEAD)" = "$QOSMIO_COMMIT"
 
-      - name: Stage NSS kernel and ath11k patch sets
+      - name: Stage NSS kernel patches and required files
         run: |
           set -eux
           mkdir -p openwrt/target/linux/qualcommax/patches-6.12
@@ -51,14 +51,15 @@ jobs:
             \( -name '0600-*.patch' -o -name '0602-*.patch' \
                -o -name '0603-*.patch' -o -name '0604-*.patch' \
                -o -name '0605-*.patch' -o -name '0606-*.patch' \
-               -o -name '0607-*.patch' -o -name '0981-1-qca-skb_recycler-support.patch' \) \
+               -o -name '0607-*.patch' \
+               -o -name '0981-1-qca-skb_recycler-support.patch' \) \
             -exec cp -v {} openwrt/target/linux/qualcommax/patches-6.12/ \;
 
           mkdir -p openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom
           cp qosmio/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8071-ax3600.dtsi \
-             openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/
+            openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/
           cp qosmio/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8074-nss.dtsi \
-             openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/
+            openwrt/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/
 
           for f in \
             include/net/netfilter/nf_conntrack_dscpremark_ext.h \
@@ -69,127 +70,56 @@ jobs:
             net/netfilter/nf_conntrack_dscpremark_ext.c; do
             mkdir -p "openwrt/target/linux/qualcommax/files/$(dirname "$f")"
             cp "qosmio/target/linux/qualcommax/files/$f" \
-               "openwrt/target/linux/qualcommax/files/$f"
+              "openwrt/target/linux/qualcommax/files/$f"
           done
 
           grep -q '^CONFIG_SKB_RECYCLER=y$' openwrt/target/linux/qualcommax/config-6.12 || \
             echo 'CONFIG_SKB_RECYCLER=y' >> openwrt/target/linux/qualcommax/config-6.12
-          grep -q '^CONFIG_SKB_RECYCLER_MULTI_CPU=y
-      - name: Stage NSS mac80211 and ath11k patches
-        run: |
-          set -eux
-          mkdir -p openwrt/package/kernel/mac80211/patches openwrt/package/kernel/mac80211/files
-          cp -a qosmio/package/kernel/mac80211/patches/nss \
-            openwrt/package/kernel/mac80211/patches/
-
-          # Keep the official 25.12.7 mac80211 Makefile and its verified
-          # backports 6.18.67 source hash. Add only the NSS patch application
-          # hooks needed for this isolated compatibility audit.
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("openwrt/package/kernel/mac80211/Makefile")
-          s = p.read_text()
-          anchor = "\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/rtl,rtl/)\n"
-          assert s.count(anchor) == 1, "Expected exactly one official Build/Patch insertion point"
-          addition = (
-              anchor
-              + "\t$(foreach driver,subsys ath10k ath11k,\n"
-              + "\t\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/$(driver),nss/$(driver)/)\n"
-              + "\t)\n"
-          )
-          p.write_text(s.replace(anchor, addition))
-          PY
-
-      - name: Configure Xiaomi AX3600
-        working-directory: openwrt
-        run: |
-          set -eux
-          cat > .config <<'EOF'
-          CONFIG_TARGET_qualcommax=y
-          CONFIG_TARGET_qualcommax_ipq807x=y
-          CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y
-          CONFIG_PACKAGE_kmod-mac80211=y
-          CONFIG_PACKAGE_kmod-cfg80211=y
-          CONFIG_PACKAGE_kmod-ath11k=y
-          EOF
-          make defconfig
-          grep -q '^CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y$' .config
-
-      - name: Prepare kernel and apply NSS kernel patches
-        working-directory: openwrt
-        run: |
-          set -o pipefail
-          make tools/install -j2 V=s 2>&1 | tee ../kernel-prepare.log
-          make target/linux/prepare V=s 2>&1 | tee -a ../kernel-prepare.log
-
-      - name: Prepare mac80211 and apply NSS ath11k patches
-        working-directory: openwrt
-        run: |
-          set -o pipefail
-          make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
-
-      - name: Upload audit logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: nss-port-25.12.7-patch-audit
-          path: |
-            kernel-prepare.log
-            mac80211-prepare.log
-          if-no-files-found: warn
-          retention-days: 14
- openwrt/target/linux/qualcommax/config-6.12 || \
+          grep -q '^CONFIG_SKB_RECYCLER_MULTI_CPU=y$' openwrt/target/linux/qualcommax/config-6.12 || \
             echo 'CONFIG_SKB_RECYCLER_MULTI_CPU=y' >> openwrt/target/linux/qualcommax/config-6.12
 
-          # Rebase two GRE skb_iif insertions onto the 6.12.122 ip_gre.c
-          # context. The upstream Qosmio hunk includes stale surrounding lines;
-          # retain the exact NSS behavior and anchor on the unique call sites.
+          # Rebase the two GRE skb_iif insertions onto the official 6.12.122 tree.
           python3 - <<'PY'
           from pathlib import Path
-          import re
-          p = Path("openwrt/target/linux/qualcommax/patches-6.12/0600-1-qca-nss-ecm-support-CORE.patch")
-          s = p.read_text()
-          start = s.index("--- a/net/ipv4/ip_gre.c")
-          end = s.index("--- a/net/ipv6/ip6_gre.c", start)
-          replacement = """--- a/net/ipv4/ip_gre.c
+          patch = Path("openwrt/target/linux/qualcommax/patches-6.12/0600-1-qca-nss-ecm-support-CORE.patch")
+          data = patch.read_text()
+          begin = data.index("--- a/net/ipv4/ip_gre.c")
+          finish = data.index("--- a/net/ipv6/ip6_gre.c", begin)
+          gre = """--- a/net/ipv4/ip_gre.c
           +++ b/net/ipv4/ip_gre.c
-          @@ -688,1 +688,3 @@
+          @@ -688,1 +688,2 @@
           +\tskb->skb_iif = dev->ifindex;
-          +
            \t__gre_xmit(skb, dev, tnl_params, skb->protocol);
-          @@ -772,1 +774,3 @@
+          @@ -772,1 +773,2 @@
           +\tskb->skb_iif = dev->ifindex;
-          +
            \t__gre_xmit(skb, dev, &tunnel->parms.iph, htons(ETH_P_TEB));
           """
-          replacement = "\n".join(line[10:] if line.startswith("          ") else line for line in replacement.splitlines()) + "\n"
-          s = s[:start] + replacement + s[end:]
-          p.write_text(s)
+          gre = "\n".join(line[10:] if line.startswith("          ") else line for line in gre.splitlines()) + "\n"
+          patch.write_text(data[:begin] + gre + data[finish:])
           PY
 
       - name: Stage NSS mac80211 and ath11k patches
         run: |
           set -eux
-          mkdir -p openwrt/package/kernel/mac80211/patches openwrt/package/kernel/mac80211/files
+          mkdir -p openwrt/package/kernel/mac80211/patches
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
 
-          # Keep the official 25.12.7 mac80211 Makefile and its verified
-          # backports 6.18.67 source hash. Add only the NSS patch application
-          # hooks needed for this isolated compatibility audit.
+          # Preserve the official OpenWrt 25.12.7 Makefile and source hash.
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("openwrt/package/kernel/mac80211/Makefile")
-          s = p.read_text()
+          makefile = Path("openwrt/package/kernel/mac80211/Makefile")
+          text = makefile.read_text()
           anchor = "\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/rtl,rtl/)\n"
-          assert s.count(anchor) == 1, "Expected exactly one official Build/Patch insertion point"
-          addition = (
+          if text.count(anchor) != 1:
+              raise SystemExit("Could not identify the unique official mac80211 patch hook")
+          extra = (
               anchor
               + "\t$(foreach driver,subsys ath10k ath11k,\n"
               + "\t\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/$(driver),nss/$(driver)/)\n"
               + "\t)\n"
           )
-          p.write_text(s.replace(anchor, addition))
+          makefile.write_text(text.replace(anchor, extra))
           PY
 
       - name: Configure Xiaomi AX3600
