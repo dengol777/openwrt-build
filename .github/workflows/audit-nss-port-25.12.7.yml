@@ -108,15 +108,12 @@ jobs:
 
           start = s.index("@@ -2060,6 +2118,7 @@")
           end = s.index("@@ -2824,6 +2893,104", start)
-          hunk = """@@ -2072,11 +2072,22 @@ static void ad_enable_collecting_distrib
-          \tstruct aggregator *aggregator = rcu_dereference(port->aggregator);
-          \n
+          hunk = """@@ -2075,3 +2075,4 @@ static void ad_enable_collecting_distrib
           \tif (aggregator->is_active) {
           +\t\tstruct bond_cb *lag_cb_main; /* QCA NSS ECM bonding support */
           \t\tslave_dbg(port->slave->bond->dev, port->slave->dev,
           \t\t\t  "Enabling port %d (LAG %d)\\n",
-          \t\t\t  port->actor_port_number,
-          \t\t\t  aggregator->aggregator_identifier);
+          @@ -2080,4 +2081,14 @@ static void ad_enable_collecting_distrib
           \t\t__enable_port(port);
           \t\t/* Slave array needs update */
           \t\t*update_slave_arr = true;
