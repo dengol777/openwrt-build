@@ -222,8 +222,14 @@ jobs:
           }
           -EXPORT_SYMBOL_GPL(xfrm_state_mtu);
           """
-          hunk = "\\n".join(line[10:] if line.startswith("          ") else line
-                               for line in hunk.splitlines()) + "\\n"
+          lines = [line[10:] if line.startswith("          ") else line
+                    for line in hunk.splitlines()]
+          # Unified diff requires even empty context lines to carry a leading space.
+          lines = [" " if line == "" else line for line in lines]
+          old_count = sum(1 for line in lines if line.startswith((" ", "-")))
+          new_count = sum(1 for line in lines if line.startswith((" ", "+")))
+          lines[0] = f"@@ -3034,{old_count} +3034,{new_count} @@"
+          hunk = "\\n".join(lines) + "\\n"
           p.write_text(s[:start] + hunk + s[end:])
           PY
 
