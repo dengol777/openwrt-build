@@ -288,7 +288,7 @@ jobs:
           +	       ieee80211_is_data(fc) && !ieee80211_is_qos_nullfunc(fc))))
           """
           hunk = "\n".join(line[10:] if line.startswith("          ") else line
-                            for line in hunk.splitlines()) + "\\n"
+                            for line in hunk.splitlines()) + "\n"
           s = s[:start] + hunk + s[end:]
 
           start = s.index("@@ -4683,8 +4698,10")
@@ -305,7 +305,7 @@ jobs:
           	ieee80211_tpt_led_trig_tx(local, len);
           """
           hunk = "\n".join(line[10:] if line.startswith("          ") else line
-                            for line in hunk.splitlines()) + "\\n"
+                            for line in hunk.splitlines()) + "\n"
           s = s[:start] + hunk + s[end:]
           p.write_text(s)
           PY
