@@ -107,16 +107,33 @@ jobs:
           s = p.read_text()
 
           start = s.index("@@ -2060,6 +2118,7 @@")
-          end = s.index("@@ -2067,6 +2126,16", start)
-          hunk = """@@ -2075,4 +2075,5 @@ static void ad_enable_collecting_distrib
+          end = s.index("@@ -2824,6 +2893,104", start)
+          hunk = """@@ -2075,11 +2075,22 @@ static void ad_enable_collecting_distrib
           \tstruct aggregator *aggregator = rcu_dereference(port->aggregator);
           \n
           \tif (aggregator->is_active) {
           +\t\tstruct bond_cb *lag_cb_main; /* QCA NSS ECM bonding support */
           \t\tslave_dbg(port->slave->bond->dev, port->slave->dev,
+          \t\t\t  "Enabling port %d (LAG %d)\\n",
+          \t\t\t  port->actor_port_number,
+          \t\t\t  aggregator->aggregator_identifier);
+          \t\t__enable_port(port);
+          \t\t/* Slave array needs update */
+          \t\t*update_slave_arr = true;
+          +
+          +\t\t/* QCA NSS ECM bonding support - Start */
+          +\t\trcu_read_lock();
+          +\t\tlag_cb_main = rcu_dereference(bond_cb);
+          +
+          +\t\tif (lag_cb_main && lag_cb_main->bond_cb_link_up)
+          +\t\t\tlag_cb_main->bond_cb_link_up(port->slave->dev);
+          +
+          +\t\trcu_read_unlock();
+          +\t\t/* QCA NSS ECM bonding support - End */
+          \t}
           """
           s = s[:start] + hunk + s[end:]
-
+          
           start = s.index("@@ -5569,8 +5869,9")
           end = s.index("--- a/include/net/bond_3ad.h", start)
           hunk = """@@ -5629,7 +5629,7 @@ static netdev_tx_t __bond_start_xmit(struct sk_buff *skb, struct net_device *dev)
