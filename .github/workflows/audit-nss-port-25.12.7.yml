@@ -95,11 +95,9 @@ jobs:
           assert s.count(anchor) == 1, "Expected exactly one official Build/Patch insertion point"
           addition = (
               anchor
-              + "ifdef CONFIG_ATH11K_NSS_SUPPORT\n"
               + "\t$(foreach driver,subsys ath10k ath11k,\n"
               + "\t\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/$(driver),nss/$(driver)/)\n"
               + "\t)\n"
-              + "endif\n"
           )
           p.write_text(s.replace(anchor, addition))
           PY
