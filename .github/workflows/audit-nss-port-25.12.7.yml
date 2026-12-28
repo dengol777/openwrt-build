@@ -240,7 +240,7 @@ jobs:
           p.write_text(s)
           PY
 
-          # Rebase the final skb_recycler hunk while preserving Linux 6.12.122 zcopy handling.
+          # Rebase the final skb_recycler hunk against the exact Linux 6.12.122 source.
           python3 - <<'PY'
           from pathlib import Path
           p = Path("openwrt/target/linux/qualcommax/patches-6.12/0981-1-qca-skb_recycler-support.patch")
@@ -262,19 +262,9 @@ jobs:
            \tskb->head_frag = 0;"""
           expected = "\n".join(line[10:] if line.startswith("          ") else line for line in expected.splitlines())
           assert old.rstrip("\n") == expected, "Unexpected original final skb_recycler hunk:\n" + old
-          replacement = """@@ -6837,7 +7070,9 @@ static int pskb_carve_inside_nonlinear(s
-           \t\tskb_kfree_head(data, size);
-           \t\treturn -ENOMEM;
-           \t}
-          +\tif (skb_zcopy(skb))
-          +\t\tnet_zcopy_get(skb_zcopy(skb));
-          -\tskb_release_data(skb, SKB_CONSUMED);
-          +\tskb_release_data(skb, SKB_CONSUMED, false);
-           
-           \tskb->head = data;
-           \tskb->head_frag = 0;"""
-          replacement = "\n".join(line[10:] if line.startswith("          ") else line for line in replacement.splitlines())
-          p.write_text(s[:start] + replacement + s[end:] + ("\n" if not (s[:start] + replacement + s[end:]).endswith("\n") else ""))
+          replacement = expected
+          result = s[:start] + replacement + s[end:]
+          p.write_text(result.rstrip("\n") + "\n")
           PY
 
       - name: Stage NSS mac80211 and ath11k patches
