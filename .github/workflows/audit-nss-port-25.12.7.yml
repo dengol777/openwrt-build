@@ -108,34 +108,34 @@ jobs:
 
           start = s.index("@@ -2060,6 +2118,7 @@")
           end = s.index("@@ -2067,6 +2126,16", start)
-          hunk = """@@ -2069,3 +2103,6 @@ static void ad_enable_collecting_distrib
-          					      bool *update_slave_arr)
+          hunk = """@@ -2069,3 +2103,7 @@ static void ad_enable_collecting_distrib
+          \t\t\t\t\t      bool *update_slave_arr)
            {
-          -	if (port->aggregator->is_active) {
-          +	struct aggregator *aggregator = rcu_dereference(port->aggregator);
+          -\tif (port->aggregator->is_active) {
+          +\tstruct aggregator *aggregator = rcu_dereference(port->aggregator);
           +
-          +	if (aggregator->is_active) {
-          +		struct bond_cb *lag_cb_main; /* QCA NSS ECM bonding support */
-           		slave_dbg(port->slave->bond->dev, port->slave->dev,
+          +\tif (aggregator->is_active) {
+          +\t\tstruct bond_cb *lag_cb_main; /* QCA NSS ECM bonding support */
+           \tslave_dbg(port->slave->bond->dev, port->slave->dev,
           """
           s = s[:start] + hunk + s[end:]
 
           start = s.index("@@ -5569,8 +5869,9")
           end = s.index("--- a/include/net/bond_3ad.h", start)
           hunk = """@@ -5636,11 +5636,11 @@ static netdev_tx_t __bond_start_xmit(str
-           	case BOND_MODE_ROUNDROBIN:
-           		return bond_xmit_roundrobin(skb, dev);
-           	case BOND_MODE_ACTIVEBACKUP:
-           		return bond_xmit_activebackup(skb, dev);
-           	case BOND_MODE_8023AD:
-           		if (bond_should_broadcast_neighbor(skb, dev))
-           			return bond_xmit_broadcast(skb, dev, false);
-          -		fallthrough;
-          +		return bond_3ad_xor_xmit(skb, dev);
-           	case BOND_MODE_XOR:
-          -		return bond_3ad_xor_xmit(skb, dev);
-          +		return bond_xmit_xor(skb, dev); /* QCA NSS ECM bonding support */
-           	case BOND_MODE_BROADCAST:
+          \tcase BOND_MODE_ROUNDROBIN:
+          \t\treturn bond_xmit_roundrobin(skb, dev);
+          \tcase BOND_MODE_ACTIVEBACKUP:
+          \t\treturn bond_xmit_activebackup(skb, dev);
+          \tcase BOND_MODE_8023AD:
+          \t\tif (bond_should_broadcast_neighbor(skb, dev))
+          \t\t\treturn bond_xmit_broadcast(skb, dev, false);
+          -\t\tfallthrough;
+          +\t\treturn bond_3ad_xor_xmit(skb, dev);
+          \tcase BOND_MODE_XOR:
+          -\t\treturn bond_3ad_xor_xmit(skb, dev);
+          +\t\treturn bond_xmit_xor(skb, dev); /* QCA NSS ECM bonding support */
+          \tcase BOND_MODE_BROADCAST:
           """
           s = s[:start] + hunk + s[end:]
           p.write_text(s)
