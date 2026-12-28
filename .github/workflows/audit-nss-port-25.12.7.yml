@@ -262,19 +262,19 @@ jobs:
            \tskb->head_frag = 0;"""
           expected = "\n".join(line[10:] if line.startswith("          ") else line for line in expected.splitlines())
           assert old.rstrip("\n") == expected, "Unexpected original final skb_recycler hunk:\n" + old
-          replacement = """@@ -6837,9 +7070,9 @@ static int pskb_carve_inside_nonlinear(s
+          replacement = """@@ -6837,7 +7070,9 @@ static int pskb_carve_inside_nonlinear(s
            \t\tskb_kfree_head(data, size);
            \t\treturn -ENOMEM;
            \t}
-           if (skb_zcopy(skb))
-           \t\tnet_zcopy_get(skb_zcopy(skb));
+          +\tif (skb_zcopy(skb))
+          +\t\tnet_zcopy_get(skb_zcopy(skb));
           -\tskb_release_data(skb, SKB_CONSUMED);
           +\tskb_release_data(skb, SKB_CONSUMED, false);
            
            \tskb->head = data;
            \tskb->head_frag = 0;"""
           replacement = "\n".join(line[10:] if line.startswith("          ") else line for line in replacement.splitlines())
-          p.write_text(s[:start] + replacement + s[end:])
+          p.write_text(s[:start] + replacement + s[end:] + ("\n" if not (s[:start] + replacement + s[end:]).endswith("\n") else ""))
           PY
 
       - name: Stage NSS mac80211 and ath11k patches
