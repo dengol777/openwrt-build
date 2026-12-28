@@ -108,7 +108,7 @@ jobs:
 
           start = s.index("@@ -2060,6 +2118,7 @@")
           end = s.index("@@ -2824,6 +2893,104", start)
-          hunk = """@@ -2075,11 +2075,22 @@ static void ad_enable_collecting_distrib
+          hunk = """@@ -2072,11 +2072,22 @@ static void ad_enable_collecting_distrib
           \tstruct aggregator *aggregator = rcu_dereference(port->aggregator);
           \n
           \tif (aggregator->is_active) {
