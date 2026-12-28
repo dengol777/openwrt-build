@@ -313,6 +313,24 @@ jobs:
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
 
+      - name: Capture mac80211 NSS patch rejects and source context
+        if: always()
+        working-directory: openwrt
+        run: |
+          mkdir -p ../mac80211-diagnostics
+          find build_dir -type f \( -name 'tx.c.rej' -o -path '*/net/mac80211/tx.c' \) -print > ../mac80211-diagnostics/files.txt || true
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            {
+              echo "===== $f ====="
+              if [[ "$f" == *.rej ]]; then
+                cat "$f"
+              else
+                grep -n -B 14 -A 18 -E 'ieee80211_build_hdr|ieee80211_8023_xmit|sk_requests_wifi_status|tx_stats\.packets' "$f" || true
+              fi
+            } >> ../mac80211-diagnostics/tx-context.txt
+          done < ../mac80211-diagnostics/files.txt
+
       - name: Upload audit logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -321,5 +339,6 @@ jobs:
           path: |
             kernel-prepare.log
             mac80211-prepare.log
+            mac80211-diagnostics/
           if-no-files-found: warn
           retention-days: 14
