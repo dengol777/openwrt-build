@@ -108,25 +108,18 @@ jobs:
 
           start = s.index("@@ -2060,6 +2118,7 @@")
           end = s.index("@@ -2067,6 +2126,16", start)
-          hunk = """@@ -2069,3 +2103,7 @@ static void ad_enable_collecting_distrib
-          \t\t\t\t\t      bool *update_slave_arr)
-           {
-          -\tif (port->aggregator->is_active) {
-          +\tstruct aggregator *aggregator = rcu_dereference(port->aggregator);
-          +
-          +\tif (aggregator->is_active) {
+          hunk = """@@ -2075,4 +2075,5 @@ static void ad_enable_collecting_distrib
+          \tstruct aggregator *aggregator = rcu_dereference(port->aggregator);
+          \n
+          \tif (aggregator->is_active) {
           +\t\tstruct bond_cb *lag_cb_main; /* QCA NSS ECM bonding support */
-           \tslave_dbg(port->slave->bond->dev, port->slave->dev,
+          \t\tslave_dbg(port->slave->bond->dev, port->slave->dev,
           """
           s = s[:start] + hunk + s[end:]
 
           start = s.index("@@ -5569,8 +5869,9")
           end = s.index("--- a/include/net/bond_3ad.h", start)
-          hunk = """@@ -5636,11 +5636,11 @@ static netdev_tx_t __bond_start_xmit(str
-          \tcase BOND_MODE_ROUNDROBIN:
-          \t\treturn bond_xmit_roundrobin(skb, dev);
-          \tcase BOND_MODE_ACTIVEBACKUP:
-          \t\treturn bond_xmit_activebackup(skb, dev);
+          hunk = """@@ -5629,7 +5629,7 @@ static netdev_tx_t __bond_start_xmit(struct sk_buff *skb, struct net_device *dev)
           \tcase BOND_MODE_8023AD:
           \t\tif (bond_should_broadcast_neighbor(skb, dev))
           \t\t\treturn bond_xmit_broadcast(skb, dev, false);
