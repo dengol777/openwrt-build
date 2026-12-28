@@ -280,12 +280,11 @@ jobs:
 
           start = s.index("@@ -2879,7 +2891,9")
           end = s.index("@@ -4675", start)
-          hunk = """@@ -3033,2 +3033,4 @@ static struct sk_buff *ieee80211_build_hdr
-          	if (unlikely(!multicast &&
-          -	     (sk_requests_wifi_status(skb->sk) || cookie)))
-          +	     (sk_requests_wifi_status(skb->sk) || cookie) &&
-          +	     !(ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD) &&
-          +	       ieee80211_is_data(fc) && !ieee80211_is_qos_nullfunc(fc))))
+          hunk = """@@ -3034,1 +3034,3 @@
+          -\t     (sk_requests_wifi_status(skb->sk) || cookie)))
+          +\t     (sk_requests_wifi_status(skb->sk) || cookie) &&
+          +\t     !(ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD) &&
+          +\t       ieee80211_is_data(fc) && !ieee80211_is_qos_nullfunc(fc))))
           """
           hunk = "\n".join(line[10:] if line.startswith("          ") else line
                             for line in hunk.splitlines()) + "\n"
