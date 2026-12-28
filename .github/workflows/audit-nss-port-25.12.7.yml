@@ -80,21 +80,29 @@ jobs:
       - name: Stage NSS mac80211 and ath11k patches
         run: |
           set -eux
+          mkdir -p openwrt/package/kernel/mac80211/patches openwrt/package/kernel/mac80211/files
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
-          for f in disable_mesh_chksum_ath11k.hotplug nss_diag.sh pbuf.uci qca-nss-pbuf.init; do
-            cp "qosmio/package/kernel/mac80211/files/$f" \
-               openwrt/package/kernel/mac80211/files/
-          done
 
-          cp qosmio/package/kernel/mac80211/Makefile openwrt/package/kernel/mac80211/Makefile
-          sed -i 's/^PKG_VERSION:=6\.18\.26$/PKG_VERSION:=6.18.67/' \
-            openwrt/package/kernel/mac80211/Makefile
-          sed -i 's/^PKG_HASH:=2ad578c6cae22f192fefd44e1449725228d4109ee781998b41dcbae872554968$/PKG_HASH:=6c73e62e94ac5c8fcf3c7494a3692744cc4dd3dfe8da2a22539639ef7f39c70e/' \
-            openwrt/package/kernel/mac80211/Makefile
-          grep -qx 'PKG_VERSION:=6.18.67' openwrt/package/kernel/mac80211/Makefile
-          grep -qx 'PKG_HASH:=6c73e62e94ac5c8fcf3c7494a3692744cc4dd3dfe8da2a22539639ef7f39c70e' \
-            openwrt/package/kernel/mac80211/Makefile
+          # Keep the official 25.12.7 mac80211 Makefile and its verified
+          # backports 6.18.67 source hash. Add only the NSS patch application
+          # hooks needed for this isolated compatibility audit.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/Makefile")
+          s = p.read_text()
+          anchor = "\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/rtl,rtl/)\n"
+          assert s.count(anchor) == 1, "Expected exactly one official Build/Patch insertion point"
+          addition = (
+              anchor
+              + "ifdef CONFIG_ATH11K_NSS_SUPPORT\n"
+              + "\t$(foreach driver,subsys ath10k ath11k,\n"
+              + "\t\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/$(driver),nss/$(driver)/)\n"
+              + "\t)\n"
+              + "endif\n"
+          )
+          p.write_text(s.replace(anchor, addition))
+          PY
 
       - name: Configure Xiaomi AX3600
         working-directory: openwrt
