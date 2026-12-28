@@ -229,12 +229,12 @@ jobs:
           \treturn mtu - x->props.header_len;
           }"""
 
-          old_lines = [line + "\\n" for line in old.splitlines()]
-          new_lines = [line + "\\n" for line in new.splitlines()]
+          old_lines = [line + "\n" for line in old.splitlines()]
+          new_lines = [line + "\n" for line in new.splitlines()]
           diff = list(difflib.unified_diff(old_lines, new_lines, n=3))
           assert len(diff) > 2 and diff[0].startswith("--- ") and diff[1].startswith("+++ ")
           hunk = diff[2:]
-          hunk[0] = re.sub(r"@@ -\\d+(?:,\\d+)? \\+\\d+(?:,\\d+)? @@", "@@ -3034 +3034 @@", hunk[0], count=1)
+          hunk[0] = re.sub(r"@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@", "@@ -3034 +3034 @@", hunk[0], count=1)
           assert hunk[0].startswith("@@ -3034"), hunk[0]
           s = s[:start] + "".join(hunk) + s[end:]
           p.write_text(s)
