@@ -160,6 +160,73 @@ jobs:
           p.write_text(s)
           PY
 
+          # Rebase XFRM MTU callback conversion for the official Linux 6.12.122 implementation.
+          # Keep the upstream small-MTU guard while delegating ESP MTU calculation to xfrm_type->get_mtu.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/target/linux/qualcommax/patches-6.12/0607-2-qca-nss-clients-add-ipsec-support.patch")
+          s = p.read_text()
+          start = s.index("@@ -3017,38 +3030,16")
+          end = s.index("@@ -3394", start)
+          hunk = """@@ -3034,45 +3034,11 @@
+          -u32 xfrm_state_mtu(struct xfrm_state *x, int mtu)
+          +int xfrm_state_mtu(struct xfrm_state *x, int mtu)
+          {
+          \tconst struct xfrm_type *type = READ_ONCE(x->type);
+          -\tstruct crypto_aead *aead;
+          -\tu32 blksize, net_adj = 0;
+          -\tu32 overhead, payload_mtu;
+          -
+          -\tif (x->km.state != XFRM_STATE_VALID ||
+          -\t    !type || type->proto != IPPROTO_ESP) {
+          -\t\tif (mtu <= x->props.header_len)
+          -\t\t\treturn 1;
+          -\t\treturn mtu - x->props.header_len;
+          -\t}
+          -
+          -\taead = x->data;
+          -\tblksize = ALIGN(crypto_aead_blocksize(aead), 4);
+          -
+          -\tswitch (x->props.mode) {
+          -\tcase XFRM_MODE_TRANSPORT:
+          -\tcase XFRM_MODE_BEET:
+          -\t\tif (x->props.family == AF_INET)
+          -\t\t\tnet_adj = sizeof(struct iphdr);
+          -\t\telse if (x->props.family == AF_INET6)
+          -\t\t\tnet_adj = sizeof(struct ipv6hdr);
+          -\t\tbreak;
+          -\tcase XFRM_MODE_TUNNEL:
+          -\t\tbreak;
+          -\tdefault:
+          -\t\tWARN_ON_ONCE(1);
+          -\t\tbreak;
+          -\t}
+          -
+          -\toverhead = x->props.header_len + crypto_aead_authsize(aead) + net_adj;
+          -\tif (mtu <= overhead)
+          -\t\treturn 1;
+          -
+          -\tpayload_mtu = mtu - overhead;
+          -\tpayload_mtu &= ~(blksize - 1);
+          -\tif (payload_mtu <= 2)
+          -\t\treturn 1;
+          -
+          -\treturn payload_mtu + net_adj - 2;
+          +
+          +\tif (x->km.state == XFRM_STATE_VALID && type && type->get_mtu)
+          +\t\treturn type->get_mtu(x, mtu);
+          +
+          +\tif (mtu <= x->props.header_len)
+          +\t\treturn 1;
+          +\treturn mtu - x->props.header_len;
+          }
+          -EXPORT_SYMBOL_GPL(xfrm_state_mtu);
+          """
+          hunk = "\\n".join(line[10:] if line.startswith("          ") else line
+                               for line in hunk.splitlines()) + "\\n"
+          p.write_text(s[:start] + hunk + s[end:])
+          PY
+
       - name: Stage NSS mac80211 and ath11k patches
         run: |
           set -eux
