@@ -240,6 +240,41 @@ jobs:
           p.write_text(s)
           PY
 
+          # Linux 6.12.122 adds a zcopy reference before skb_release_data()
+          # in pskb_carve_inside_nonlinear(); retain that upstream logic while
+          # rebasing the final skb_recycler hunk.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/target/linux/qualcommax/patches-6.12/0981-1-qca-skb_recycler-support.patch")
+          s = p.read_text()
+          old = """@@ -6837,7 +7070,7 @@ static int pskb_carve_inside_nonlinear(s
+           \tskb_kfree_head(data, size);
+           \treturn -ENOMEM;
+           }
+          -\tskb_release_data(skb, SKB_CONSUMED);
+          +\tskb_release_data(skb, SKB_CONSUMED, false);
+           
+           \tskb->head = data;
+           \tskb->head_frag = 0;
+          """
+          new = """@@ -6837,9 +7070,9 @@ static int pskb_carve_inside_nonlinear(s
+           \tskb_kfree_head(data, size);
+           \treturn -ENOMEM;
+           }
+           if (skb_zcopy(skb))
+           \tnet_zcopy_get(skb_zcopy(skb));
+          -\tskb_release_data(skb, SKB_CONSUMED);
+          +\tskb_release_data(skb, SKB_CONSUMED, false);
+           
+           \tskb->head = data;
+           \tskb->head_frag = 0;
+          """
+          old = "\n".join(line[10:] if line.startswith("          ") else line for line in old.splitlines()) + "\n"
+          new = "\n".join(line[10:] if line.startswith("          ") else line for line in new.splitlines()) + "\n"
+          assert old in s, "Expected original skb_recycler final hunk exactly once"
+          p.write_text(s.replace(old, new, 1))
+          PY
+
       - name: Stage NSS mac80211 and ath11k patches
         run: |
           set -eux
