@@ -408,6 +408,12 @@ jobs:
               fi
             } >> ../mac80211-diagnostics/nl80211-context.txt
           done < ../mac80211-diagnostics/files.txt
+          find build_dir -type f -path '*/net/mac80211/tx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== TX SOURCE: $f ====="
+              grep -n -B 12 -A 42 'static void ieee80211_8023_xmit' "$f" || true
+            } >> ../mac80211-diagnostics/tx-function-context.txt
+          done
 
       - name: Upload audit logs
         if: always()
