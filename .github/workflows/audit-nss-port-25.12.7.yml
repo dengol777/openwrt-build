@@ -337,9 +337,9 @@ jobs:
           marker = "@@ -4909,6 +4914,10 @@"
           assert s.count(marker) == 1, "Expected one mesh fast-RX declaration hunk"
           start = s.index(marker)
-          end = s.find("\\n@@ ", start + len(marker))
+          end = s.find("\n@@ ", start + len(marker))
           if end < 0:
-              end = s.find("\\n--- a/", start + len(marker))
+              end = s.find("\n--- a/", start + len(marker))
           assert end > start, "Could not locate end of mesh fast-RX declaration hunk"
           p.write_text(s[:start] + s[end+1:])
           PY
