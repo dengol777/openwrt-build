@@ -546,7 +546,7 @@ jobs:
           assert len(files) == 1, f"Expected one prepared ath11k core.c, found {len(files)}"
           p = files[0]
           s = p.read_text()
-          m = re.search(r"(?m)^static int ath11k_core_reconfigure_on_crash\\(", s)
+          m = re.search(r"(?m)^static int ath11k_core_reconfigure_on_crash\(", s)
           assert m, "Could not locate ath11k_core_reconfigure_on_crash()"
           opening = s.index("{", m.start())
           depth = 0
@@ -561,9 +561,9 @@ jobs:
                       break
           assert closing is not None, "Could not find end of crash-recovery function"
           body = s[opening:closing]
-          anchor = "\\tath11k_thermal_unregister(ab);"
+          anchor = "\tath11k_thermal_unregister(ab);"
           assert body.count(anchor) == 1, "Expected one thermal-unregister call in crash-recovery function"
-          addition = "\\n\\tath11k_nss_teardown(ab);\\n\\tab->nss.enabled = false;\\n"
+          addition = "\n\tath11k_nss_teardown(ab);\n\tab->nss.enabled = false;\n"
           assert "ath11k_nss_teardown(ab);" not in body, "NSS teardown already present in crash-recovery function"
           pos = s.index(anchor, opening, closing)
           s = s[:pos] + addition + s[pos:]
