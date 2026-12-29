@@ -326,6 +326,24 @@ jobs:
           p.write_text(s[:start])
           PY
 
+          # The declaration-only hunk in mesh fast-RX patch 336 targets an older
+          # ieee80211_invoke_fast_rx() layout. Reapply these declarations after
+          # the complete patch series against the prepared 6.18.67 function.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/336-mac80211-Mesh-Fast-rx-support.patch")
+          s = p.read_text()
+          marker = "@@ -4909,6 +4914,10 @@"
+          assert s.count(marker) == 1, "Expected one mesh fast-RX declaration hunk"
+          start = s.index(marker)
+          end = s.find("\\n@@ ", start + len(marker))
+          if end < 0:
+              end = s.find("\\n--- a/", start + len(marker))
+          assert end > start, "Could not locate end of mesh fast-RX declaration hunk"
+          p.write_text(s[:start] + s[end+1:])
+          PY
+
           # Rebase MU-EDCA documentation for the newer nl80211 command list.
           python3 - <<'PY'
           from pathlib import Path
@@ -442,6 +460,29 @@ jobs:
           Path("../mac80211-diagnostics/ap-tx-context.txt").write_text("\\n".join(out) + "\\n")
           print(f"Captured AP TX context from {p}")
           PY
+          # Reapply declarations from patch 336 at the current fast-RX function.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/rx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 rx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          fn = s.index("static bool ieee80211_invoke_fast_rx(")
+          end = s.index("\\n}", fn)
+          body = s[fn:end]
+          anchor = "\\tstruct ieee80211_sta_rx_stats *stats;"
+          decls = """\\tstruct ieee80211s_hdr *mesh_hdr;
+          \\tstruct mesh_path *mppath;
+          \\tu8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;
+          \\tstruct ieee80211_sub_if_data *sdata = rx->sdata;"""
+          assert body.count(anchor) == 1, f"Expected one stats declaration in fast-RX function, got {body.count(anchor)}"
+          assert "struct ieee80211s_hdr *mesh_hdr;" not in body, "Mesh declarations already present"
+          s = s[:fn] + body.replace(anchor, anchor + "\\n" + decls, 1) + s[end:]
+          p.write_text(s)
+          print(f"Rebased mesh fast-RX declarations in {p}")
+          PY
+
           # Apply the modern-backports NSS ACK-status condition using exact source matching.
           python3 - <<'PY'
           from pathlib import Path
@@ -486,6 +527,12 @@ jobs:
               echo "===== MESH PATHTBL SOURCE: $f ====="
               sed -n '270,350p;700,785p' "$f"
             } >> ../mac80211-diagnostics/mesh-function-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/net/mac80211/rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== FAST RX SOURCE: $f ====="
+              grep -n -A 190 -B 8 'static bool ieee80211_invoke_fast_rx' "$f" | head -n 230
+            } >> ../mac80211-diagnostics/fast-rx-context.txt
           done
           python3 - <<'PY'
           from pathlib import Path
