@@ -435,7 +435,7 @@ jobs:
           for marker in ("@@ -805,24 +855,21", "@@ -871,13 +941,20"):
               assert s.count(marker) == 1, f"Expected one patch 373 hunk: {marker}"
               start = s.index(marker)
-              candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+              candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
               end = min(candidates) if candidates else len(s)
               s = s[:start] + s[end+1:]
           p.write_text(s)
@@ -659,7 +659,7 @@ jobs:
           \t\trx_tid->vaddr_unaligned = NULL;
           \t}"""
           assert s.count(old_cleanup) == 1, "Could not uniquely locate old REO cache-flush error cleanup"
-          s = s.replace(old_cleanup, "exit:\\n\\treturn ret;", 1)
+          s = s.replace(old_cleanup, "exit:\n\treturn ret;", 1)
 
           old_loop = """\t/* remove aged REO desc from HW */
           \tlist_for_each_entry_safe(elem, tmp, &flush_list, list) {
