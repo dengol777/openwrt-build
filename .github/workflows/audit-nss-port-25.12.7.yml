@@ -393,6 +393,22 @@ jobs:
           print("Deferred ath11k crash-recovery teardown hunk from patch 199-003")
           PY
 
+          # Patch 211-002 WDS TLV policy hunk targets an older wmi.c table layout.
+          # Reapply the policy entry after preparation once the current table boundary is inspected.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/211-002-ath11k-add-WDS-offload-support-on-NSS-offload-for-STA-mode.patch")
+          s = p.read_text()
+          marker = "@@ -161,6 +161,8"
+          assert s.count(marker) == 1, "Expected one WDS TLV policy hunk in patch 211-002"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred patch 211-002 WDS TLV policy entry for source-aware rebase")
+          PY
+
           # Patch 068's MPDU-length accumulation hunk targets an older ath11k HAL parser.
           # Reapply it after the full patch series against the prepared backports source.
           python3 - <<'PY'
@@ -818,6 +834,12 @@ jobs:
               fi
             } >> ../mac80211-diagnostics/nl80211-context.txt
           done < ../mac80211-diagnostics/files.txt
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/wmi.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K WMI POLICY SOURCE: $f ====="
+              grep -n -B 12 -A 30 -E 'wmi_tlv_policy|WMI_TAG_P2P_NOA_EVENT|WMI_TAG_WDS_ADDR_EVENT' "$f" | head -n 180
+            } >> ../mac80211-diagnostics/wmi-policy-context.txt
+          done
           find build_dir -type f -path '*/net/mac80211/mesh_pathtbl.c' -print | while IFS= read -r f; do
             {
               echo "===== MESH PATHTBL SOURCE: $f ====="
