@@ -872,6 +872,14 @@ jobs:
               fi
             } >> ../mac80211-diagnostics/nl80211-context.txt
           done < ../mac80211-diagnostics/files.txt
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K DP_RX SOURCE: $f ====="
+              nl -ba "$f"
+              echo "===== DP_RX REJECT ====="
+              [ ! -f "$f.rej" ] || cat "$f.rej"
+            } >> ../mac80211-diagnostics/ath11k-dp-rx-full-context.txt
+          done
           find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c' -print | while IFS= read -r f; do
             {
               echo "===== ATH11K MAC VIF CLEANUP SOURCE: $f ====="
