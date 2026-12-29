@@ -385,7 +385,7 @@ jobs:
           marker = "@@ -1445,7 +1446,8"
           assert s.count(marker) == 1, "Expected one second NULL-guard hunk in patch 999"
           start = s.index(marker)
-          candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
           end = min(candidates) if candidates else len(s)
           s = s[:start] + s[end+1:]
           p.write_text(s)
@@ -514,7 +514,7 @@ jobs:
           assert len(files) == 1, f"Expected one prepared iface.c, found {len(files)}"
           p = files[0]
           s = p.read_text()
-          m = re.search(r"(?m)^int ieee80211_do_open\\(", s)
+          m = re.search(r"(?m)^int ieee80211_do_open\(", s)
           assert m, "Could not locate ieee80211_do_open()"
           op = s.index("{", m.start())
           depth = 0
@@ -529,13 +529,13 @@ jobs:
                       break
           assert end is not None, "Unbalanced ieee80211_do_open()"
           body = s[op:end]
-          old = """\\t\\t\\tieee80211_set_vif_encap_ops(sdata);
-          \\t\\t} else {
-          \\t\\t\\tnetif_carrier_off(dev);"""
-          new = """\\t\\t\\tieee80211_set_vif_encap_ops(sdata);
-          \\t\\t} else {
-          \\t\\t\\tif (dev)
-          \\t\\t\\t\\tnetif_carrier_off(dev);"""
+          old = """\t\t\tieee80211_set_vif_encap_ops(sdata);
+          \t\t} else {
+          \t\t\tnetif_carrier_off(dev);"""
+          new = """\t\t\tieee80211_set_vif_encap_ops(sdata);
+          \t\t} else {
+          \t\t\tif (dev)
+          \t\t\t\tnetif_carrier_off(dev);"""
           assert body.count(old) == 1, f"Expected one exact second carrier-off context, found {body.count(old)}"
           s = s[:op] + body.replace(old, new, 1) + s[end:]
           p.write_text(s)
