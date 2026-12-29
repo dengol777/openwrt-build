@@ -386,18 +386,18 @@ jobs:
           p = matches[0]
           s = p.read_text()
           pos = s.index("static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,", s.index("static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,") + 1)
-          end = s.index("\\n}", pos) + 2
+          end = s.index("\n}", pos) + 2
           fn = s[pos:end]
           assert "out_free:" in fn, "Expected out_free label in ieee80211_8023_xmit"
-          anchor = """\\tskb = skb_share_check(skb, GFP_ATOMIC);
-          \\tif (unlikely(!skb))
-          \\t\\treturn;
+          anchor = """\tskb = skb_share_check(skb, GFP_ATOMIC);
+          \tif (unlikely(!skb))
+          \t\treturn;
           """
           guard = anchor + """
-          \\tif (is_multicast_ether_addr(((struct ethhdr *)skb->data)->h_dest) &&
-          \\t    sdata->vif.type == NL80211_IFTYPE_AP_VLAN &&
-          \\t    !atomic_read(&sdata->u.vlan.num_mcast_sta))
-          \\t\\tgoto out_free;
+          \tif (is_multicast_ether_addr(((struct ethhdr *)skb->data)->h_dest) &&
+          \t    sdata->vif.type == NL80211_IFTYPE_AP_VLAN &&
+          \t    !atomic_read(&sdata->u.vlan.num_mcast_sta))
+          \t\tgoto out_free;
           """
           assert fn.count(anchor) == 1, "Expected one skb_share_check block"
           s = s[:pos] + fn.replace(anchor, guard, 1) + s[end:]
