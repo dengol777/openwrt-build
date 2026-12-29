@@ -376,7 +376,7 @@ jobs:
         working-directory: openwrt
         run: |
           mkdir -p ../mac80211-diagnostics
-          find build_dir -type f \( -name 'tx.c.rej' -o -path '*/net/mac80211/tx.c' \) -print > ../mac80211-diagnostics/files.txt || true
+          find build_dir -type f \( -name '*.rej' -o -path '*/include/uapi/linux/nl80211.h' \) -print > ../mac80211-diagnostics/files.txt || true
           while IFS= read -r f; do
             [ -f "$f" ] || continue
             {
@@ -384,9 +384,9 @@ jobs:
               if [[ "$f" == *.rej ]]; then
                 cat "$f"
               else
-                grep -n -B 14 -A 18 -E 'ieee80211_build_hdr|ieee80211_8023_xmit|sk_requests_wifi_status|tx_stats\.packets' "$f" || true
+                grep -n -B 18 -A 24 -E 'NAN new cluster|NAN_CLUSTER_JOINED|NL80211_CMD_MAX|UPDATE_HE_MUEDCA' "$f" || true
               fi
-            } >> ../mac80211-diagnostics/tx-context.txt
+            } >> ../mac80211-diagnostics/nl80211-context.txt
           done < ../mac80211-diagnostics/files.txt
 
       - name: Upload audit logs
