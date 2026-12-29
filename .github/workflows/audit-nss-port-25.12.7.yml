@@ -269,6 +269,15 @@ jobs:
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
 
+          # Rebase patch 342 semantically: its two STA guards target older tx.c line contexts.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/342-mac80211-fix-unconditional-sta-usage.patch")
+          assert p.is_file(), f"Missing {p}"
+          p.unlink()
+          print("Deferred patch 342 STA guards to a source-aware post-prepare rebase")
+          PY
+
           # The second hunk of 335-0005 targets an older AP TX call-site.
           # Keep the new ieee80211_8023_xmit_ap() implementation and rebase
           # the call-site separately against backports 6.18.67.
@@ -444,6 +453,37 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+          # Reapply both safety guards from patch 342 in the current ieee80211_8023_xmit().
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^(?:static )?void ieee80211_8023_xmit\\(", s)
+          assert m, "Could not locate ieee80211_8023_xmit()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ieee80211_8023_xmit() body"
+          body = s[opening:closing]
+          old = "if (!ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD)) {"
+          new = "if (!ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD) && sta) {"
+          count = body.count(old)
+          assert count == 2, f"Expected exactly two STA-dependent NSS guards, found {count}"
+          s = s[:opening] + body.replace(old, new) + s[closing:]
+          p.write_text(s)
+          print(f"Rebased both patch 342 STA guards in {p}")
+          PY
           # Capture the exact modern AP TX call-site for a semantics-preserving rebase.
           python3 - <<'PY'
           from pathlib import Path
@@ -452,7 +492,7 @@ jobs:
           p = matches[0]
           lines = p.read_text().splitlines()
           out = []
-          for name in ("ieee80211_8023_xmit_ap", "ieee80211_subif_start_xmit_8023"):
+          for name in ("ieee80211_8023_xmit(", "ieee80211_8023_xmit_ap", "ieee80211_subif_start_xmit_8023"):
               hits = [i for i, line in enumerate(lines) if name in line]
               out.append(f"===== {name}: {hits} =====")
               for i in hits:
