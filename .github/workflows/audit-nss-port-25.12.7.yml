@@ -611,13 +611,13 @@ jobs:
           assert len(files) == 1, f"Expected one prepared ath11k mac.c, found {len(files)}"
           p = files[0]
           s = p.read_text()
-          m = re.search(r"(?m)^\\s*ath11k_peer_cleanup\\(ar, arvif->vdev_id\\);", s)
+          m = re.search(r"(?m)^\s*ath11k_peer_cleanup\(ar, arvif->vdev_id\);", s)
           assert m, "Could not locate vif cleanup peer-cleanup call"
           tail = s[m.end():m.end()+1200]
-          old = """\\n\\tidr_for_each(&ar->txmgmt_idr,
+          old = """\n\tidr_for_each(&ar->txmgmt_idr,
           \\t\\t     ath11k_mac_vif_txmgmt_idr_remove, vif);"""
           assert tail.count(old) == 1, "Expected one txmgmt_idr cleanup after peer cleanup"
-          new = """\\n\\tspin_lock_bh(&ar->data_lock);""" + old + """\\n\\tspin_unlock_bh(&ar->data_lock);"""
+          new = """\n\tspin_lock_bh(&ar->data_lock);""" + old + """\n\tspin_unlock_bh(&ar->data_lock);"""
           pos = m.end()
           s = s[:pos] + s[pos:].replace(old, new, 1)
           p.write_text(s)
