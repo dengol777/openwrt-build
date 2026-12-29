@@ -269,6 +269,17 @@ jobs:
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
 
+          # The Qosmio compilation-fix tx.c hunks target an older mac80211 API.
+          # Keep its non-tx.c fixes and rebase TX logic separately against prepared 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/245-compilation_fix.patch")
+          s = p.read_text()
+          start = s.find("--- a/net/mac80211/tx.c")
+          assert start >= 0, "Could not locate tx.c section in patch 245"
+          p.write_text(s[:start])
+          PY
+
           # Rebase dynamic VLAN TX guard after patch preparation against backports 6.18.67.
           python3 - <<'PY'
           from pathlib import Path
@@ -447,7 +458,7 @@ jobs:
           find build_dir -type f -path '*/net/mac80211/tx.c' -print | while IFS= read -r f; do
             {
               echo "===== TX SOURCE: $f ====="
-              grep -n -B 12 -A 42 'static void ieee80211_8023_xmit' "$f" || true
+              grep -n -B 12 -A 90 -E 'static void ieee80211_8023_xmit|ieee80211_subif_start_xmit_8023|netdev_tx_t ieee80211_subif_start_xmit_8|int ieee80211_tx_control_port' "$f" || true
             } >> ../mac80211-diagnostics/tx-function-context.txt
           done
 
