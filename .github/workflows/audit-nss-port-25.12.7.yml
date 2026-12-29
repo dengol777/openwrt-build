@@ -269,6 +269,26 @@ jobs:
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
 
+          # Rebase MU-EDCA documentation for the newer nl80211 command list.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/203-mac80211-ath11k-fw-dynamic-muedca.patch")
+          s = p.read_text()
+          start = s.index("@@ -1361,6 +1361,10 @@")
+          end = s.find("\n@@ ", start + 1)
+          if end < 0:
+              end = s.find("\n--- a/", start + 1)
+          assert end > start, "Could not locate end of nl80211 documentation hunk"
+          hunk = """@@ -1384,1 +1384,5 @@
+          + * @NL80211_CMD_UPDATE_HE_MUEDCA_PARAMS: Updated MU-EDCA parameters from driver.
+          + * This event is used to update dynamic MU-EDCA parameters in Beacon frame,
+          + * coming from driver and now need to be reflected in Beacon frame.
+          + *
+           * @NL80211_CMD_MAX: highest used command number"""
+          hunk = "\n".join(line[10:] if line.startswith("          ") else line for line in hunk.splitlines())
+          p.write_text(s[:start] + hunk + s[end:])
+          PY
+
           # Rebase two NSS TX-status/statistics hunks onto official backports 6.18.67.
           # The upstream code now uses the cookie argument and wraps per-station
           # counters in an explicit if (sta) guard.
