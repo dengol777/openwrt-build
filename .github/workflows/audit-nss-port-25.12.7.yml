@@ -386,7 +386,7 @@ jobs:
           marker = "@@ -1472,6 +1506,9"
           assert s.count(marker) == 1, "Expected one MPDU-length hunk in patch 068"
           start = s.index(marker)
-          candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
           end = min(candidates) if candidates else len(s)
           s = s[:start] + s[end+1:]
           p.write_text(s)
@@ -530,11 +530,11 @@ jobs:
           p = files[0]
           s = p.read_text()
           start = s.index("case HAL_RXPCU_PPDU_END_INFO:")
-          end = s.index("\\n\\t\\tbreak;", start)
+          end = s.index("\n\t\tbreak;", start)
           body = s[start:end]
           assert "ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info)" in body, "Expected MPDU peer-ID extraction in PPDU-end case"
           assert "ppdu_info->peer_id = peer_id;" in body, "Expected peer-ID assignment in PPDU-end case"
-          addition = "\\n\\t\\tppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
+          addition = "\n\t\tppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
           assert "ppdu_info->mpdu_len +=" not in body, "MPDU length accounting already exists"
           s = s[:end] + addition + s[end:]
           p.write_text(s)
