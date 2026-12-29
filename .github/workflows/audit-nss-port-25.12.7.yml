@@ -370,7 +370,7 @@ jobs:
           for header, reason in rejected.items():
               assert s.count(header) == 1, f"Expected one patch 657 hunk {header}"
               start = s.index(header)
-              candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+              candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
               end = min(candidates) if candidates else len(s)
               s = s[:start] + s[end+1:]
               print(f"Deferred {reason}")
@@ -596,7 +596,7 @@ jobs:
               raise AssertionError(f"Unbalanced function: {signature}")
 
           # Preserve TX-status requests supplied by cfg80211/control-port callers.
-          a, op, end = function_span(s, r"static void ieee80211_8023_xmit\\(")
+          a, op, end = function_span(s, r"static void ieee80211_8023_xmit\(")
           body = s[op:end]
           old = """if (unlikely(sk_requests_wifi_status(skb->sk) &&
           \t     !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD))) {"""
@@ -611,10 +611,10 @@ jobs:
           s = s[:op] + body + s[end:]
 
           # Thread control-port flags through the current static 802.3 helper.
-          sig = r"static void __ieee80211_subif_start_xmit_8023\\(struct sk_buff \\*skb,\\s*struct net_device \\*dev\\)"
+          sig = r"static void __ieee80211_subif_start_xmit_8023\(struct sk_buff \*skb,\s*struct net_device \*dev\)"
           a, op, end = function_span(s, sig)
           head = s[a:op]
-          head = re.sub(r"struct net_device \\*dev\\)", "struct net_device *dev,\\n\\t\\t\\t\\t\\t      u32 info_flags, u32 ctrl_flags, u64 *cookie)", head, count=1)
+          head = re.sub(r"struct net_device \*dev\)", "struct net_device *dev,\\n\\t\\t\\t\\t\\t      u32 info_flags, u32 ctrl_flags, u64 *cookie)", head, count=1)
           body = s[op:end]
           # EAPOL is allowed through 802.3 offload only when the vif advertises encapsulation offload.
           anchor = "\\tstruct sta_info *sta;\\n"
