@@ -377,6 +377,22 @@ jobs:
           p.write_text(s)
           PY
 
+          # Patch 199-003 crash-recovery hunk predates the IRQ-disable calls in current ath11k.
+          # Reapply NSS teardown inside ath11k_core_reconfigure_on_crash() after patch preparation.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/199-003-ath11k-add-nss-support.patch")
+          s = p.read_text()
+          marker = "@@ -2366,6 +2384,10"
+          assert s.count(marker) == 1, "Expected one ath11k crash-recovery hunk in patch 199-003"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred ath11k crash-recovery teardown hunk from patch 199-003")
+          PY
+
           # Patch 068's MPDU-length accumulation hunk targets an older ath11k HAL parser.
           # Reapply it after the full patch series against the prepared backports source.
           python3 - <<'PY'
@@ -522,6 +538,39 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+          # Reapply patch 199-003 NSS teardown in the modern crash-recovery sequence.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/core.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k core.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^static int ath11k_core_reconfigure_on_crash\\(", s)
+          assert m, "Could not locate ath11k_core_reconfigure_on_crash()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Could not find end of crash-recovery function"
+          body = s[opening:closing]
+          anchor = "\\tath11k_thermal_unregister(ab);"
+          assert body.count(anchor) == 1, "Expected one thermal-unregister call in crash-recovery function"
+          addition = "\\n\\tath11k_nss_teardown(ab);\\n\\tab->nss.enabled = false;\\n"
+          assert "ath11k_nss_teardown(ab);" not in body, "NSS teardown already present in crash-recovery function"
+          pos = s.index(anchor, opening, closing)
+          s = s[:pos] + addition + s[pos:]
+          p.write_text(s)
+          print(f"Rebased patch 199-003 crash-recovery NSS teardown in {p}")
+          PY
+
           # Reapply patch 068's MPDU-length accounting in the current HAL PPDU-end case.
           python3 - <<'PY'
           from pathlib import Path
