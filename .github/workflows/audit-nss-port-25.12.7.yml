@@ -269,6 +269,19 @@ jobs:
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
 
+          # The second hunk of 335-0005 targets an older AP TX call-site.
+          # Keep the new ieee80211_8023_xmit_ap() implementation and rebase
+          # the call-site separately against backports 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/335-0005-mac80211-simple-tx-for-AP-mode.patch")
+          s = p.read_text()
+          marker = "@@ -4835,6 +4896,11 @@"
+          assert s.count(marker) == 1, "Expected one AP TX call-site hunk"
+          s = s[:s.index(marker)].rstrip() + "\\n"
+          p.write_text(s)
+          PY
+
           # Mesh NSS patch has API drift in mesh_pathtbl.c and tx.c on backports 6.18.67.
           # Keep all other mesh-offload changes; rebase these two files against prepared sources.
           python3 - <<'PY'
@@ -413,31 +426,21 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
-          # Reapply dynamic AP_VLAN multicast guard after skb_share_check on current mac80211.
+          # Capture the exact modern AP TX call-site for a semantics-preserving rebase.
           python3 - <<'PY'
           from pathlib import Path
           matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
           assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
           p = matches[0]
-          s = p.read_text()
-          pos = s.index("static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,", s.index("static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,") + 1)
-          end = s.index("\n}", pos) + 2
-          fn = s[pos:end]
-          assert "out_free:" in fn, "Expected out_free label in ieee80211_8023_xmit"
-          anchor = """\tskb = skb_share_check(skb, GFP_ATOMIC);
-          \tif (unlikely(!skb))
-          \t\treturn;
-          """
-          guard = anchor + """
-          \tif (is_multicast_ether_addr(((struct ethhdr *)skb->data)->h_dest) &&
-          \t    sdata->vif.type == NL80211_IFTYPE_AP_VLAN &&
-          \t    !atomic_read(&sdata->u.vlan.num_mcast_sta))
-          \t\tgoto out_free;
-          """
-          assert fn.count(anchor) == 1, "Expected one skb_share_check block"
-          s = s[:pos] + fn.replace(anchor, guard, 1) + s[end:]
-          p.write_text(s)
-          print(f"Applied dynamic AP_VLAN multicast guard to {p}")
+          lines = p.read_text().splitlines()
+          out = []
+          for name in ("ieee80211_8023_xmit_ap", "ieee80211_subif_start_xmit_8023"):
+              hits = [i for i, line in enumerate(lines) if name in line]
+              out.append(f"===== {name}: {hits} =====")
+              for i in hits:
+                  out.extend(f"{j+1}: {lines[j]}" for j in range(max(0, i-8), min(len(lines), i+100)))
+          Path("../mac80211-diagnostics/ap-tx-context.txt").write_text("\\n".join(out) + "\\n")
+          print(f"Captured AP TX context from {p}")
           PY
           # Apply the modern-backports NSS ACK-status condition using exact source matching.
           python3 - <<'PY'
@@ -484,12 +487,19 @@ jobs:
               sed -n '270,350p;700,785p' "$f"
             } >> ../mac80211-diagnostics/mesh-function-context.txt
           done
-          find build_dir -type f -path '*/net/mac80211/tx.c' -print | while IFS= read -r f; do
-            {
-              echo "===== TX SOURCE: $f ====="
-              sed -n '2920,3050p' "$f"
-            } >> ../mac80211-diagnostics/tx-function-context.txt
-          done
+          python3 - <<'PY'
+          from pathlib import Path
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          for p in files:
+              lines = p.read_text().splitlines()
+              out = [f"===== TX SOURCE: {p} ====="]
+              for name in ("ieee80211_8023_xmit_ap", "ieee80211_subif_start_xmit_8023"):
+                  for i, line in enumerate(lines):
+                      if name in line:
+                          out.append(f"===== {name} at {i+1} =====")
+                          out.extend(f"{j+1}: {lines[j]}" for j in range(max(0,i-8),min(len(lines),i+110)))
+              Path("../mac80211-diagnostics/tx-function-context.txt").write_text("\\n".join(out)+"\\n")
+          PY
 
       - name: Upload audit logs
         if: always()
