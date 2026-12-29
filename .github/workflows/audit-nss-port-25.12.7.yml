@@ -280,13 +280,14 @@ jobs:
 
           start = s.index("@@ -2879,7 +2891,9")
           end = s.index("@@ -4675", start)
-          hunk = """@@ -3034,1 +3034,3 @@
+          hunk = """@@ -3033,3 +3033,5 @@
+          \tif (unlikely(!multicast &&
           -\t     (sk_requests_wifi_status(skb->sk) || cookie)))
           +\t     (sk_requests_wifi_status(skb->sk) || cookie) &&
           +\t     !(ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD) &&
           +\t       ieee80211_is_data(fc) && !ieee80211_is_qos_nullfunc(fc))))
-          """
-          hunk = "\n".join(line[10:] if line.startswith("          ") else line
+          \t\tinfo_id = ieee80211_store_ack_skb(local, skb, &info_flags,
+          """ "\n".join(line[10:] if line.startswith("          ") else line
                             for line in hunk.splitlines()) + "\n"
           s = s[:start] + hunk + s[end:]
 
