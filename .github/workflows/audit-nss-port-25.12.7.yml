@@ -409,6 +409,22 @@ jobs:
           print("Deferred patch 211-002 WDS TLV policy entry for source-aware rebase")
           PY
 
+          # Patch 314's vif-removal lock hunk targets an older mac.c cleanup layout.
+          # Preserve its WMI changes and reapply data_lock around txmgmt_idr cleanup after prepare.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/314-ath11k-Fix-peer-lookup-failure-in-mgmt-tx-completion.patch")
+          s = p.read_text()
+          marker = "@@ -7614,8 +7614,10"
+          assert s.count(marker) == 1, "Expected one vif-removal lock hunk in patch 314"
+          start = s.index(marker)
+          end = s.find("\\n--- a/", start + 1)
+          assert end > start, "Could not locate end of mac.c section in patch 314"
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred patch 314 mac.c data_lock hunk; WMI changes retained")
+          PY
+
           # Patch 068's MPDU-length accumulation hunk targets an older ath11k HAL parser.
           # Reapply it after the full patch series against the prepared backports source.
           python3 - <<'PY'
@@ -585,6 +601,27 @@ jobs:
           s = s[:pos] + addition + s[pos:]
           p.write_text(s)
           print(f"Rebased patch 199-003 crash-recovery NSS teardown in {p}")
+          PY
+
+          # Reapply patch 314's data_lock protection around management-IDR cleanup.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k mac.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^\\s*ath11k_peer_cleanup\\(ar, arvif->vdev_id\\);", s)
+          assert m, "Could not locate vif cleanup peer-cleanup call"
+          tail = s[m.end():m.end()+1200]
+          old = """\\n\\tidr_for_each(&ar->txmgmt_idr,
+          \\t\\t     ath11k_mac_vif_txmgmt_idr_remove, vif);"""
+          assert tail.count(old) == 1, "Expected one txmgmt_idr cleanup after peer cleanup"
+          new = """\\n\\tspin_lock_bh(&ar->data_lock);""" + old + """\\n\\tspin_unlock_bh(&ar->data_lock);"""
+          pos = m.end()
+          s = s[:pos] + s[pos:].replace(old, new, 1)
+          p.write_text(s)
+          print(f"Rebased patch 314 data_lock protection in {p}")
           PY
 
           # Reapply patch 068's MPDU-length accounting in the current HAL PPDU-end case.
@@ -834,6 +871,12 @@ jobs:
               fi
             } >> ../mac80211-diagnostics/nl80211-context.txt
           done < ../mac80211-diagnostics/files.txt
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K MAC VIF CLEANUP SOURCE: $f ====="
+              grep -n -B 45 -A 55 'ath11k_peer_cleanup(ar, arvif->vdev_id)' "$f" | head -n 120
+            } >> ../mac80211-diagnostics/ath11k-mac-cleanup-context.txt
+          done
           find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/wmi.c' -print | while IFS= read -r f; do
             {
               echo "===== ATH11K WMI POLICY SOURCE: $f ====="
