@@ -269,6 +269,22 @@ jobs:
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
 
+          # Mesh NSS patch has API drift in mesh_pathtbl.c and tx.c on backports 6.18.67.
+          # Keep all other mesh-offload changes; rebase these two files against prepared sources.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/300-ath11k-nss-mesh-offload-support.patch")
+          s = p.read_text()
+          sections = s.split("\\n--- a/")
+          kept = [sections[0]]
+          for section in sections[1:]:
+              header = section.splitlines()[0]
+              if header in ("net/mac80211/mesh_pathtbl.c", "net/mac80211/tx.c"):
+                  continue
+              kept.append("--- a/" + section)
+          p.write_text("".join(kept))
+          PY
+
           # The Qosmio compilation-fix tx.c hunks target an older mac80211 API.
           # Keep its non-tx.c fixes and rebase TX logic separately against prepared 6.18.67.
           python3 - <<'PY'
@@ -455,6 +471,12 @@ jobs:
               fi
             } >> ../mac80211-diagnostics/nl80211-context.txt
           done < ../mac80211-diagnostics/files.txt
+          find build_dir -type f -path '*/net/mac80211/mesh_pathtbl.c' -print | while IFS= read -r f; do
+            {
+              echo "===== MESH PATHTBL SOURCE: $f ====="
+              grep -n -B 16 -A 42 -E 'static struct mesh_path \\*mpath_lookup|mesh_path_add\\(|int mpp_path_add|static void __mesh_path_del|table_flush_by_iface|table_path_del|mesh_path_fix_nexthop|mesh_path_tbl_expire' "$f" || true
+            } >> ../mac80211-diagnostics/mesh-function-context.txt
+          done
           find build_dir -type f -path '*/net/mac80211/tx.c' -print | while IFS= read -r f; do
             {
               echo "===== TX SOURCE: $f ====="
