@@ -377,6 +377,20 @@ jobs:
           p.write_text(s)
           PY
 
+          # Patch 999 hunk #2 has context drift; rebase its NULL guard after prepare.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/999-918-mac80211-fix-NULL-pointer-access-Klocwork-issue.patch")
+          s = p.read_text()
+          marker = "@@ -1445,7 +1446,8"
+          assert s.count(marker) == 1, "Expected one second NULL-guard hunk in patch 999"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          PY
+
           # Patch 829 removes mesh-only locals that are absent in current backports.
           # Keep the offset locals (added after prepare) and rebase this cleanup separately.
           python3 - <<'PY'
@@ -492,6 +506,42 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+          # Reapply patch 999's second NULL guard in ieee80211_do_open().
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/iface.c"))
+          assert len(files) == 1, f"Expected one prepared iface.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^int ieee80211_do_open\\(", s)
+          assert m, "Could not locate ieee80211_do_open()"
+          op = s.index("{", m.start())
+          depth = 0
+          end = None
+          for i in range(op, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      end = i
+                      break
+          assert end is not None, "Unbalanced ieee80211_do_open()"
+          body = s[op:end]
+          old = """\\t\\t\\tieee80211_set_vif_encap_ops(sdata);
+          \\t\\t} else {
+          \\t\\t\\tnetif_carrier_off(dev);"""
+          new = """\\t\\t\\tieee80211_set_vif_encap_ops(sdata);
+          \\t\\t} else {
+          \\t\\t\\tif (dev)
+          \\t\\t\\t\\tnetif_carrier_off(dev);"""
+          assert body.count(old) == 1, f"Expected one exact second carrier-off context, found {body.count(old)}"
+          s = s[:op] + body.replace(old, new, 1) + s[end:]
+          p.write_text(s)
+          print(f"Rebased patch 999 NULL guard in {p}")
+          PY
+
           # Reapply both safety guards from patch 342 in the current ieee80211_8023_xmit().
           python3 - <<'PY'
           from pathlib import Path
