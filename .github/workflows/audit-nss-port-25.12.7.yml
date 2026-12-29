@@ -402,7 +402,7 @@ jobs:
           marker = "@@ -161,6 +161,8"
           assert s.count(marker) == 1, "Expected one WDS TLV policy hunk in patch 211-002"
           start = s.index(marker)
-          candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
           end = min(candidates) if candidates else len(s)
           s = s[:start] + s[end+1:]
           p.write_text(s)
@@ -418,8 +418,9 @@ jobs:
           marker = "@@ -7614,8 +7614,10"
           assert s.count(marker) == 1, "Expected one vif-removal lock hunk in patch 314"
           start = s.index(marker)
-          end = s.find("\\n--- a/", start + 1)
-          assert end > start, "Could not locate end of mac.c section in patch 314"
+          end = s.find("\n--- a/", start + 1)
+          if end < 0:
+              end = len(s)
           s = s[:start] + s[end+1:]
           p.write_text(s)
           print("Deferred patch 314 mac.c data_lock hunk; WMI changes retained")
