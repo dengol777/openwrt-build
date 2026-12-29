@@ -377,6 +377,22 @@ jobs:
           p.write_text(s)
           PY
 
+          # Patch 068's MPDU-length accumulation hunk targets an older ath11k HAL parser.
+          # Reapply it after the full patch series against the prepared backports source.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/068-ath11k-add-rx-histogram-stats.patch")
+          s = p.read_text()
+          marker = "@@ -1472,6 +1506,9"
+          assert s.count(marker) == 1, "Expected one MPDU-length hunk in patch 068"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred ath11k MPDU-length hunk from patch 068")
+          PY
+
           # Patch 999 hunk #2 has context drift; rebase its NULL guard after prepare.
           python3 - <<'PY'
           from pathlib import Path
@@ -506,6 +522,25 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+          # Reapply patch 068's MPDU-length accounting in the current HAL PPDU-end case.
+          python3 - <<'PY'
+          from pathlib import Path
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k hal_rx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          start = s.index("case HAL_RXPCU_PPDU_END_INFO:")
+          end = s.index("\\n\\t\\tbreak;", start)
+          body = s[start:end]
+          assert "ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info)" in body, "Expected MPDU peer-ID extraction in PPDU-end case"
+          assert "ppdu_info->peer_id = peer_id;" in body, "Expected peer-ID assignment in PPDU-end case"
+          addition = "\\n\\t\\tppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
+          assert "ppdu_info->mpdu_len +=" not in body, "MPDU length accounting already exists"
+          s = s[:end] + addition + s[end:]
+          p.write_text(s)
+          print(f"Rebased patch 068 MPDU-length accounting in {p}")
+          PY
+
           # Reapply patch 999's second NULL guard in ieee80211_do_open().
           python3 - <<'PY'
           from pathlib import Path
