@@ -269,6 +269,15 @@ jobs:
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
 
+          # Rebase dynamic VLAN TX guard after patch preparation against backports 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/236-001-mac80211-add-dynamic-VLAN-support-on-NSS-offload.patch")
+          s = p.read_text()
+          start = s.index("--- a/net/mac80211/tx.c\\n")
+          p.write_text(s[:start])
+          PY
+
           # Rebase MU-EDCA documentation for the newer nl80211 command list.
           python3 - <<'PY'
           from pathlib import Path
@@ -369,6 +378,32 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+          # Reapply dynamic AP_VLAN multicast guard after skb_share_check on current mac80211.
+          python3 - <<'PY'
+          from pathlib import Path
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          pos = s.index("static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,", s.index("static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,") + 1)
+          end = s.index("\\n}", pos) + 2
+          fn = s[pos:end]
+          assert "out_free:" in fn, "Expected out_free label in ieee80211_8023_xmit"
+          anchor = """\\tskb = skb_share_check(skb, GFP_ATOMIC);
+          \\tif (unlikely(!skb))
+          \\t\\treturn;
+          """
+          guard = anchor + """
+          \\tif (is_multicast_ether_addr(((struct ethhdr *)skb->data)->h_dest) &&
+          \\t    sdata->vif.type == NL80211_IFTYPE_AP_VLAN &&
+          \\t    !atomic_read(&sdata->u.vlan.num_mcast_sta))
+          \\t\\tgoto out_free;
+          """
+          assert fn.count(anchor) == 1, "Expected one skb_share_check block"
+          s = s[:pos] + fn.replace(anchor, guard, 1) + s[end:]
+          p.write_text(s)
+          print(f"Applied dynamic AP_VLAN multicast guard to {p}")
+          PY
           # Apply the modern-backports NSS ACK-status condition using exact source matching.
           python3 - <<'PY'
           from pathlib import Path
