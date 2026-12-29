@@ -280,14 +280,9 @@ jobs:
 
           start = s.index("@@ -2879,7 +2891,9")
           end = s.index("@@ -4675", start)
-          hunk = """@@ -3033,3 +3033,5 @@
-          \tif (unlikely(!multicast &&
-          -\t     (sk_requests_wifi_status(skb->sk) || cookie)))
-          +\t     (sk_requests_wifi_status(skb->sk) || cookie) &&
-          +\t     !(ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD) &&
-          +\t       ieee80211_is_data(fc) && !ieee80211_is_qos_nullfunc(fc))))
-          \t\tinfo_id = ieee80211_store_ack_skb(local, skb, &info_flags,
-          """
+          # Leave the ACK condition out of the patch file: apply it after the
+          # complete mac80211 patch series, against the exact prepared source.
+          hunk = ""
           hunk = "\n".join(line[10:] if line.startswith("          ") else line
                             for line in hunk.splitlines()) + "\n"
           s = s[:start] + hunk + s[end:]
@@ -354,6 +349,27 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+          # Apply the modern-backports NSS ACK-status condition using exact source matching.
+          python3 - <<'PY'
+          from pathlib import Path
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          old = """\tif (unlikely(!multicast &&
+          \t     (sk_requests_wifi_status(skb->sk) || cookie)))
+          \t\tinfo_id = ieee80211_store_ack_skb(local, skb, &info_flags,
+          \t\t\t\t\t\t  cookie);"""
+          new = """\tif (unlikely(!multicast &&
+          \t     (sk_requests_wifi_status(skb->sk) || cookie) &&
+          \t     !(ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD) &&
+          \t       ieee80211_is_data(fc) && !ieee80211_is_qos_nullfunc(fc))))
+          \t\tinfo_id = ieee80211_store_ack_skb(local, skb, &info_flags,
+          \t\t\t\t\t\t  cookie);"""
+          assert s.count(old) == 1, f"Expected one exact ACK condition in {p}, found {s.count(old)}"
+          p.write_text(s.replace(old, new))
+          print(f"Applied NSS ACK-status adjustment to {p}")
+          PY
 
       - name: Capture mac80211 NSS patch rejects and source context
         if: always()
