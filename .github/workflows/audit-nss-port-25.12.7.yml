@@ -377,6 +377,21 @@ jobs:
           p.write_text(s)
           PY
 
+          # Patch 829 removes mesh-only locals that are absent in current backports.
+          # Keep the offset locals (added after prepare) and rebase this cleanup separately.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/829-mac80211-fix-mesh-ping-issue.patch")
+          s = p.read_text()
+          marker = "@@ -4917,10 +4915,7"
+          assert s.count(marker) == 1, "Expected one obsolete mesh-local cleanup hunk in patch 829"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          PY
+
           # Rebase MU-EDCA documentation for the newer nl80211 command list.
           python3 - <<'PY'
           from pathlib import Path
@@ -536,12 +551,9 @@ jobs:
           end = s.index("\\n}", fn)
           body = s[fn:end]
           anchor = "\\tstruct ieee80211_sta_rx_stats *stats;"
-          decls = """\\tstruct ieee80211s_hdr *mesh_hdr;
-          \\tstruct mesh_path *mppath;
-          \\tu8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;
-          \\tstruct ieee80211_sub_if_data *sdata = rx->sdata;"""
+          decls = """\\tu8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;"""
           assert body.count(anchor) == 1, f"Expected one stats declaration in fast-RX function, got {body.count(anchor)}"
-          assert "struct ieee80211s_hdr *mesh_hdr;" not in body, "Mesh declarations already present"
+          assert "u8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;" not in body, "Offset declarations already present"
           s = s[:fn] + body.replace(anchor, anchor + "\\n" + decls, 1) + s[end:]
           p.write_text(s)
           print(f"Rebased mesh fast-RX declarations in {p}")
