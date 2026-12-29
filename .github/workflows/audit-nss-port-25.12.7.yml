@@ -426,6 +426,22 @@ jobs:
           print("Deferred patch 314 mac.c data_lock hunk; WMI changes retained")
           PY
 
+          # Patch 373 retry logic has two hunks whose line context changed in backports 6.18.67.
+          # Keep its compatible hunks and rebase cache-flush retry handling after preparation.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/373-ath11k-Add-retry-mechanism-for-update_rx_qu.patch")
+          s = p.read_text()
+          for marker in ("@@ -805,24 +855,21", "@@ -871,13 +941,20"):
+              assert s.count(marker) == 1, f"Expected one patch 373 hunk: {marker}"
+              start = s.index(marker)
+              candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+              end = min(candidates) if candidates else len(s)
+              s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred patch 373 REO cache-flush retry hunks for semantic rebase")
+          PY
+
           # Patch 068's MPDU-length accumulation hunk targets an older ath11k HAL parser.
           # Reapply it after the full patch series against the prepared backports source.
           python3 - <<'PY'
@@ -623,6 +639,52 @@ jobs:
           s = s[:pos] + s[pos:].replace(old, new, 1)
           p.write_text(s)
           print(f"Rebased patch 314 data_lock protection in {p}")
+          PY
+
+          # Reapply patch 373's REO cache-flush retry handling against backports 6.18.67.
+          # Failed flushes remain queued with their pending descriptor offset for a later retry.
+          python3 - <<'PY'
+          from pathlib import Path
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k dp_rx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+
+          old_cleanup = """\tif (ret) {
+          \t\tath11k_err(ab, "failed to send HAL_REO_CMD_FLUSH_CACHE cmd, tid %d (%d)\\n",
+          \t\t\t   rx_tid->tid, ret);
+          \t\tdma_free_noncoherent(ab->dev, rx_tid->unaligned_size,
+          \t\t\t\t     rx_tid->vaddr_unaligned,
+          \t\t\t\t     rx_tid->paddr_unaligned, DMA_BIDIRECTIONAL);
+          \t\trx_tid->vaddr_unaligned = NULL;
+          \t}"""
+          assert s.count(old_cleanup) == 1, "Could not uniquely locate old REO cache-flush error cleanup"
+          s = s.replace(old_cleanup, "exit:\\n\\treturn ret;", 1)
+
+          old_loop = """\t/* remove aged REO desc from HW */
+          \tlist_for_each_entry_safe(elem, tmp, &flush_list, list) {
+          \t\tath11k_dp_reo_cache_flush(ab, &elem->data);
+          \t\tlist_del(&elem->list);
+          \t\tkfree(elem);
+          \t}"""
+          new_loop = """\t/* remove aged REO desc from HW */
+          \tlist_for_each_entry_safe(elem, tmp, &flush_list, list) {
+          \t\tif (ath11k_dp_reo_cache_flush(ab, &elem->data)) {
+          \t\t\tab->soc_stats.reo_cmd_cache_error++;
+          \t\t\tspin_lock_bh(&dp->reo_cmd_lock);
+          \t\t\telem->ts = jiffies;
+          \t\t\tlist_move_tail(&elem->list, &dp->reo_cmd_cache_flush_list);
+          \t\t\tdp->reo_cmd_cache_flush_count++;
+          \t\t\tspin_unlock_bh(&dp->reo_cmd_lock);
+          \t\t\tcontinue;
+          \t\t}
+          \t\tlist_del(&elem->list);
+          \t\tkfree(elem);
+          \t}"""
+          assert s.count(old_loop) == 1, "Could not uniquely locate aged REO descriptor flush loop"
+          s = s.replace(old_loop, new_loop, 1)
+          p.write_text(s)
+          print(f"Rebased patch 373 REO retry handling in {p}")
           PY
 
           # Reapply patch 068's MPDU-length accounting in the current HAL PPDU-end case.
