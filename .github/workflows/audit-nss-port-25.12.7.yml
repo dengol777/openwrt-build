@@ -280,7 +280,7 @@ jobs:
           kept = []
           removed = []
           for section in sections:
-              m = re.match(r"--- a/([^\\n]+)", section)
+              m = re.match(r"--- a/(.+)", section)
               if m and m.group(1) in ("net/mac80211/mesh_pathtbl.c", "net/mac80211/tx.c"):
                   removed.append(m.group(1))
                   continue
