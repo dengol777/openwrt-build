@@ -274,7 +274,8 @@ jobs:
           from pathlib import Path
           p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/236-001-mac80211-add-dynamic-VLAN-support-on-NSS-offload.patch")
           s = p.read_text()
-          start = s.find("--- a/net/mac80211/tx.c")\nassert start >= 0, "Could not locate tx.c section in patch 236"
+          start = s.find("--- a/net/mac80211/tx.c")
+          assert start >= 0, "Could not locate tx.c section in patch 236"
           p.write_text(s[:start])
           PY
 
