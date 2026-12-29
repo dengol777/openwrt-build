@@ -353,6 +353,30 @@ jobs:
           p.write_text(s[:start] + s[end+1:])
           PY
 
+          # Patch 657: keep its compatible hunks and rebase six tx.c hunks after prepare.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/657-mac80211-Avoid-encapsulation-of-EAPOL-frames-if-OFFL.patch")
+          s = p.read_text()
+          rejected = {
+              "@@ -4394,7 +4395,7": "legacy HW-encap call",
+              "@@ -4772,10 +4775,11": "TX status handling",
+              "@@ -4856,14 +4865,23": "802.3 helper refactor",
+              "@@ -4879,14 +4897,15": "EAPOL authorization condition",
+              "@@ -4897,13 +4916,13": "offload calls with control-port flags",
+              "@@ -6603,7 +6622,10": "control-port entry point",
+          }
+          for header, reason in rejected.items():
+              assert s.count(header) == 1, f"Expected one patch 657 hunk {header}"
+              start = s.index(header)
+              candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+              end = min(candidates) if candidates else len(s)
+              s = s[:start] + s[end+1:]
+              print(f"Deferred {reason}")
+          p.write_text(s)
+          PY
+
           # Rebase MU-EDCA documentation for the newer nl80211 command list.
           python3 - <<'PY'
           from pathlib import Path
@@ -543,6 +567,92 @@ jobs:
           assert s.count(old) == 1, f"Expected one exact ACK condition in {p}, found {s.count(old)}"
           p.write_text(s.replace(old, new))
           print(f"Applied NSS ACK-status adjustment to {p}")
+          PY
+          # Reapply the six API-drifted patch 657 tx.c hunks against backports 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(files) == 1, f"Expected one prepared tx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+
+          # The second call site in __ieee80211_subif_start_xmit() still has the old signature.
+          old_call = "ieee80211_8023_xmit(sdata, dev, sta, key, skb);"
+          new_call = "ieee80211_8023_xmit(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);"
+          assert s.count(old_call) == 1, f"Expected one remaining legacy xmit call, found {s.count(old_call)}"
+          s = s.replace(old_call, new_call, 1)
+
+          def function_span(src, signature):
+              m = re.search(signature, src, re.M)
+              assert m, f"Function not found: {signature}"
+              op = src.index("{", m.start())
+              depth = 0
+              for i in range(op, len(src)):
+                  if src[i] == "{": depth += 1
+                  elif src[i] == "}":
+                      depth -= 1
+                      if depth == 0: return m.start(), op, i
+              raise AssertionError(f"Unbalanced function: {signature}")
+
+          # Preserve TX-status requests supplied by cfg80211/control-port callers.
+          a, op, end = function_span(s, r"static void ieee80211_8023_xmit\\(")
+          body = s[op:end]
+          old = """if (unlikely(sk_requests_wifi_status(skb->sk) &&
+          \t     !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD))) {"""
+          new = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
+          \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)) &&
+          \t  !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD))) {"""
+          assert body.count(old) == 1, "Could not uniquely locate regular 802.3 TX status condition"
+          body = body.replace(old, new, 1)
+          old_ack = "&info->flags, NULL);"
+          assert body.count(old_ack) == 1, "Could not uniquely locate regular TX ACK cookie argument"
+          body = body.replace(old_ack, "&info->flags, cookie);", 1)
+          s = s[:op] + body + s[end:]
+
+          # Thread control-port flags through the current static 802.3 helper.
+          sig = r"static void __ieee80211_subif_start_xmit_8023\\(struct sk_buff \\*skb,\\s*struct net_device \\*dev\\)"
+          a, op, end = function_span(s, sig)
+          head = s[a:op]
+          head = re.sub(r"struct net_device \\*dev\\)", "struct net_device *dev,\\n\\t\\t\\t\\t\\t      u32 info_flags, u32 ctrl_flags, u64 *cookie)", head, count=1)
+          body = s[op:end]
+          # EAPOL is allowed through 802.3 offload only when the vif advertises encapsulation offload.
+          anchor = "\\tstruct sta_info *sta;\\n"
+          assert body.count(anchor) == 1, "Could not locate STA declaration in 802.3 helper"
+          body = body.replace(anchor, anchor + "\\tbool is_eapol;\\n", 1)
+          early = """\\tif (unlikely(sdata->control_port_protocol == ehdr->h_proto))
+          \\t\\tgoto skip_offload;
+          \\n          """
+          assert body.count(early) == 1, "Could not locate old unconditional EAPOL bypass"
+          body = body.replace(early, "\\tis_eapol = (sdata->control_port_protocol == ehdr->h_proto);\\n\\n", 1)
+          old_auth = """} else if (unlikely(IS_ERR_OR_NULL(sta) || !sta->uploaded ||
+          \\t   !test_sta_flag(sta, WLAN_STA_AUTHORIZED))) {"""
+          new_auth = """} else if (unlikely(IS_ERR_OR_NULL(sta) || !sta->uploaded ||
+          \\t   (!test_sta_flag(sta, WLAN_STA_AUTHORIZED) && !is_eapol) ||
+          \\t   (is_eapol && !(sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)))) {"""
+          assert body.count(old_auth) == 1, "Could not locate STA authorization condition"
+          body = body.replace(old_auth, new_auth, 1)
+          body = body.replace("ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb);",
+                              "ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);", 1)
+          body = body.replace("ieee80211_8023_xmit(sdata, dev, sta, key, skb);",
+                              "ieee80211_8023_xmit(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);", 1)
+          s = s[:a] + head + s[op:op] + body + s[end:]
+
+          # Normal netdev traffic enters the helper with empty control-port metadata.
+          s = s.replace("__ieee80211_subif_start_xmit_8023(skb, dev);",
+                        "__ieee80211_subif_start_xmit_8023(skb, dev, 0, 0, NULL);")
+
+          # Control-port EAPOL traffic must enter the 802.3 path with its flags/cookie.
+          old_entry = """if (sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
+          \\t\\tieee80211_subif_start_xmit_8023(skb, skb->dev);
+          \\telse"""
+          new_entry = """if (sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
+          \\t\\t__ieee80211_subif_start_xmit_8023(skb, skb->dev, flags, ctrl_flags, cookie);
+          \\telse"""
+          assert s.count(old_entry) == 1, "Could not locate control-port 802.3 dispatch"
+          s = s.replace(old_entry, new_entry, 1)
+          p.write_text(s)
+          print(f"Rebased patch 657 EAPOL/control-port handling in {p}")
           PY
 
       - name: Capture mac80211 NSS patch rejects and source context
