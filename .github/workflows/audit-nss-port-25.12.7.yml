@@ -386,7 +386,7 @@ jobs:
           marker = "@@ -4917,10 +4915,7"
           assert s.count(marker) == 1, "Expected one obsolete mesh-local cleanup hunk in patch 829"
           start = s.index(marker)
-          candidates = [x for x in (s.find("\\n@@ ", start + 1), s.find("\\n--- a/", start + 1)) if x >= 0]
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
           end = min(candidates) if candidates else len(s)
           s = s[:start] + s[end+1:]
           p.write_text(s)
@@ -548,13 +548,13 @@ jobs:
           p = matches[0]
           s = p.read_text()
           fn = s.index("static bool ieee80211_invoke_fast_rx(")
-          end = s.index("\\n}", fn)
+          end = s.index("\n}", fn)
           body = s[fn:end]
-          anchor = "\\tstruct ieee80211_sta_rx_stats *stats;"
-          decls = """\\tu8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;"""
+          anchor = "\tstruct ieee80211_sta_rx_stats *stats;"
+          decls = """\tu8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;"""
           assert body.count(anchor) == 1, f"Expected one stats declaration in fast-RX function, got {body.count(anchor)}"
           assert "u8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;" not in body, "Offset declarations already present"
-          s = s[:fn] + body.replace(anchor, anchor + "\\n" + decls, 1) + s[end:]
+          s = s[:fn] + body.replace(anchor, anchor + "\n" + decls, 1) + s[end:]
           p.write_text(s)
           print(f"Rebased mesh fast-RX declarations in {p}")
           PY
