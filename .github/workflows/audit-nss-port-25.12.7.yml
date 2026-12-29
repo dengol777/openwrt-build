@@ -432,12 +432,31 @@ jobs:
           from pathlib import Path
           p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/373-ath11k-Add-retry-mechanism-for-update_rx_qu.patch")
           s = p.read_text()
-          for marker in ("@@ -805,24 +855,21", "@@ -871,13 +941,20"):
-              assert s.count(marker) == 1, f"Expected one patch 373 hunk: {marker}"
-              start = s.index(marker)
-              candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
-              end = min(candidates) if candidates else len(s)
-              s = s[:start] + s[end+1:]
+          lines = s.splitlines(keepends=True)
+          out = []
+          in_dp_rx = False
+          removed = []
+          i = 0
+          while i < len(lines):
+              line = lines[i]
+              if line.startswith("--- a/"):
+                  in_dp_rx = line.rstrip().endswith("/drivers/net/wireless/ath/ath11k/dp_rx.c")
+              if in_dp_rx and line.startswith("@@ "):
+                  j = i + 1
+                  while j < len(lines) and not lines[j].startswith(("@@ ", "--- a/")):
+                      j += 1
+                  block = "".join(lines[i:j])
+                  if "pending_desc_size" in block or "reo_cmd_update_rx_queue_list" in block:
+                      removed.append(line.strip())
+                      i = j
+                      continue
+                  out.extend(lines[i:j])
+                  i = j
+                  continue
+              out.append(line)
+              i += 1
+          assert len(removed) == 2, f"Expected two patch 373 REO retry hunks, removed {len(removed)}: {removed}"
+          s = "".join(out)
           p.write_text(s)
           print("Deferred patch 373 REO cache-flush retry hunks for semantic rebase")
           PY
