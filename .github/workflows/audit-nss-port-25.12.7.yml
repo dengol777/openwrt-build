@@ -762,15 +762,20 @@ jobs:
           s = p.read_text()
           m = re.search(r"(?m)^\s*ath11k_peer_cleanup\(ar, arvif->vdev_id\);", s)
           assert m, "Could not locate vif cleanup peer-cleanup call"
-          tail = s[m.end():m.end()+1200]
-          old = """\n\tidr_for_each(&ar->txmgmt_idr,
-          \\t\\t     ath11k_mac_vif_txmgmt_idr_remove, vif);"""
-          assert tail.count(old) == 1, "Expected one txmgmt_idr cleanup after peer cleanup"
-          new = """\n\tspin_lock_bh(&ar->data_lock);""" + old + """\n\tspin_unlock_bh(&ar->data_lock);"""
-          pos = m.end()
-          s = s[:pos] + s[pos:].replace(old, new, 1)
+          tail = s[m.end():m.end()+500]
+          # Backports 6.18.67 moved IDR iteration into ath11k_mac_vif_txmgmt_cleanup().
+          # Keep the data_lock held across that helper, matching patch 314's race protection.
+          call = "\\n\\tath11k_mac_vif_txmgmt_cleanup(ar, vif);"
+          if call in tail:
+              wrapped = "\\n\\tspin_lock_bh(&ar->data_lock);\\n\\tath11k_mac_vif_txmgmt_cleanup(ar, vif);\\n\\tspin_unlock_bh(&ar->data_lock);"
+              s = s[:m.end()] + s[m.end():].replace(call, wrapped, 1)
+          else:
+              old = "\\n\\tidr_for_each(&ar->txmgmt_idr,\\n\\t\\t     ath11k_mac_vif_txmgmt_idr_remove, vif);"
+              assert tail.count(old) == 1, "Could not locate management-IDR cleanup operation"
+              wrapped = "\\n\\tspin_lock_bh(&ar->data_lock);" + old + "\\n\\tspin_unlock_bh(&ar->data_lock);"
+              s = s[:m.end()] + s[m.end():].replace(old, wrapped, 1)
           p.write_text(s)
-          print(f"Rebased patch 314 data_lock protection in {p}")
+          print(f"Rebased patch 314 data_lock protection around management-IDR cleanup in {p}")
           PY
 
           # Reapply patch 373's REO cache-flush retry handling against backports 6.18.67.
