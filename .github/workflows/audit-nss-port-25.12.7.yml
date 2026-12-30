@@ -761,15 +761,15 @@ jobs:
           assert len(files) == 1, f"Expected one prepared ath11k mac.c, found {len(files)}"
           p = files[0]
           s = p.read_text()
-          pattern = re.compile(r"(?m)^(\\s*)ath11k_mac_vif_txmgmt_cleanup\\(ar, vif\\);$")
+          pattern = re.compile(r"(?m)^(\s*)ath11k_mac_vif_txmgmt_cleanup\(ar, vif\);$")
           matches = list(pattern.finditer(s))
           assert len(matches) == 1, f"Expected one ath11k_mac_vif_txmgmt_cleanup(ar, vif) call, found {len(matches)}"
           m = matches[0]
           indent = m.group(1)
           before = s[max(0, m.start()-100):m.start()]
           assert "spin_lock_bh(&ar->data_lock);" not in before, "data_lock already held before management cleanup"
-          wrapped = (indent + "spin_lock_bh(&ar->data_lock);\\n" +
-                     indent + "ath11k_mac_vif_txmgmt_cleanup(ar, vif);\\n" +
+          wrapped = (indent + "spin_lock_bh(&ar->data_lock);\n" +
+                     indent + "ath11k_mac_vif_txmgmt_cleanup(ar, vif);\n" +
                      indent + "spin_unlock_bh(&ar->data_lock);")
           s = s[:m.start()] + wrapped + s[m.end():]
           p.write_text(s)
