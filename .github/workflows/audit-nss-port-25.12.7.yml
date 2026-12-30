@@ -269,6 +269,28 @@ jobs:
           cp -a qosmio/package/kernel/mac80211/patches/nss \
             openwrt/package/kernel/mac80211/patches/
 
+          # Defer three API-drifted hunks from patch 999-900 and reapply them
+          # semantically after the complete ath11k patch series is prepared.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/999-900-bss-transition-handling.patch")
+          s = p.read_text()
+          rejected = [
+              "@@ -2866,25 +2882,25",
+              "@@ -1542,11 +1541,11",
+              "@@ -912,16 +912,16",
+          ]
+          for header in rejected:
+              assert s.count(header) == 1, f"Expected exactly one hunk {header}"
+              start = s.index(header)
+              candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+              end = min(candidates) if candidates else len(s)
+              s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred three 999-900 ath11k API-drifted hunks")
+          PY
+
           # Rebase patch 342 semantically: its two STA guards target older tx.c line contexts.
           python3 - <<'PY'
           from pathlib import Path
@@ -606,6 +628,112 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+
+          # Rebase three patch 999-900 BSS-transition changes against backports 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("build_dir")
+          def one(pattern):
+              files = list(root.glob(pattern))
+              assert len(files) == 1, f"Expected one file for {pattern}, found {len(files)}"
+              return files[0]
+
+          # dp_rx.c: move peer lookup from ath11k_base scope to the per-radio ath11k scope.
+          p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c")
+          s = p.read_text()
+          old = """static struct ath11k_peer *
+          ath11k_dp_rx_h_find_peer(struct ath11k_base *ab, struct sk_buff *msdu)
+          {
+          \tstruct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+          \tstruct hal_rx_desc *rx_desc = rxcb->rx_desc;
+          \tstruct ath11k_peer *peer = NULL;
+
+          \tlockdep_assert_held(&ab->base_lock);
+
+          \tpeer = ath11k_peer_find_by_id(ab, rxcb->peer_id);
+
+          \tif (peer)
+          \t\treturn peer;
+
+          \tif (!rx_desc || !(ath11k_dp_rxdesc_mac_addr2_valid(ab, rx_desc)))
+          \t\treturn NULL;
+
+          \tpeer = ath11k_peer_find_by_addr(ab,
+          \t\t\t\t\tath11k_dp_rxdesc_mpdu_start_addr2(ab, rx_desc));
+          \treturn peer;
+          }"""
+          new = """static struct ath11k_peer *
+          ath11k_dp_rx_h_find_peer(struct ath11k *ar, struct sk_buff *msdu)
+          {
+          \tstruct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+          \tstruct hal_rx_desc *rx_desc = rxcb->rx_desc;
+          \tstruct ath11k_peer *peer = NULL;
+
+          \tlockdep_assert_held(&ar->ab->base_lock);
+
+          \tif (rxcb->peer_id)
+          \t\tpeer = ath11k_peer_find_by_id(ar, rxcb->peer_id);
+
+          \tif (peer)
+          \t\treturn peer;
+
+          \tif (!rx_desc || !(ath11k_dp_rxdesc_mac_addr2_valid(ar->ab, rx_desc)))
+          \t\treturn NULL;
+
+          \tpeer = ath11k_peer_find_by_addr(ar,
+          \t\t\t\t\tath11k_dp_rxdesc_mpdu_start_addr2(ar->ab, rx_desc));
+          \treturn peer;
+          }"""
+          assert s.count(old) == 1, "Could not uniquely locate legacy ath11k_dp_rx_h_find_peer()"
+          p.write_text(s.replace(old, new, 1))
+          print(f"Rebased per-radio peer lookup in {p}")
+
+          # hal_rx.c: the MPDU-length line was independently introduced by patch 068.
+          p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c")
+          s = p.read_text()
+          start = s.index("case HAL_RX_MPDU_START:")
+          end = s.index("\n\t\tbreak;", start)
+          body = s[start:end]
+          assert "ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info)" in body, "Expected MPDU peer-ID lookup"
+          assert "ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info)" in body, "Expected MPDU-length accounting"
+          body = body.replace("ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info)",
+                              "ath11k_hal_rx_mpduinfo_get_peerid(ar->ab, mpdu_info)", 1)
+          body = body.replace("ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info)",
+                              "ar->ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info)", 1)
+          p.write_text(s[:start] + body + s[end:])
+          print(f"Rebased per-radio monitor MPDU parsing in {p}")
+
+          # mac.c: peer cleanup must use the radio-local peer list and mutex.
+          p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c")
+          s = p.read_text()
+          m = re.search(r"(?m)^void ath11k_mac_peer_cleanup_all\(", s)
+          assert m, "Could not locate ath11k_mac_peer_cleanup_all()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ath11k_mac_peer_cleanup_all()"
+          body = s[opening:closing]
+          for old, new in [
+              ("mutex_lock(&ab->tbl_mtx_lock);", "mutex_lock(&ar->tbl_mtx_lock);"),
+              ("&ab->peers", "&ar->peers"),
+              ("ath11k_peer_rhash_delete(ab, peer);", "ath11k_peer_rhash_delete(ar, peer);"),
+              ("mutex_unlock(&ab->tbl_mtx_lock);", "mutex_unlock(&ar->tbl_mtx_lock);"),
+          ]:
+              assert body.count(old) == 1, f"Expected one cleanup context: {old}"
+              body = body.replace(old, new, 1)
+          p.write_text(s[:opening] + body + s[closing:])
+          print(f"Rebased radio-local peer cleanup in {p}")
+          PY
           # Reapply patch 199-003 NSS teardown in the modern crash-recovery sequence.
           python3 - <<'PY'
           from pathlib import Path
