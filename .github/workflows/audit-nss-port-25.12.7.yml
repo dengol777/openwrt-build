@@ -446,7 +446,7 @@ jobs:
                   while j < len(lines) and not lines[j].startswith(("@@ ", "--- a/")):
                       j += 1
                   block = "".join(lines[i:j])
-                  if "pending_desc_size" in block or "reo_cmd_update_rx_queue_list" in block:
+                  if line.startswith("@@ -755,24 +805,21") or line.startswith("@@ -798,13 +868,20"):
                       removed.append(line.strip())
                       i = j
                       continue
