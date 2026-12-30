@@ -1010,3 +1010,4 @@ jobs:
             mac80211-diagnostics/
           if-no-files-found: warn
           retention-days: 14
+# Re-trigger audit after narrowing the patch 373 REO hunk filter.
