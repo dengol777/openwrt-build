@@ -822,23 +822,25 @@ jobs:
           print(f"Rebased patch 373 REO retry handling in {p}")
           PY
 
-          # Reapply patch 068's MPDU-length accounting in the current HAL PPDU-end case.
+          # Reapply patch 068's MPDU-length accounting beside the MPDU peer-ID extraction.
           python3 - <<'PY'
           from pathlib import Path
+          import re
           files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c"))
           assert len(files) == 1, f"Expected one prepared ath11k hal_rx.c, found {len(files)}"
           p = files[0]
           s = p.read_text()
-          start = s.index("case HAL_RXPCU_PPDU_END_INFO:")
-          end = s.index("\n\t\tbreak;", start)
-          body = s[start:end]
-          assert "ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info)" in body, "Expected MPDU peer-ID extraction in PPDU-end case"
-          assert "ppdu_info->peer_id = peer_id;" in body, "Expected peer-ID assignment in PPDU-end case"
-          addition = "\n\t\tppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
-          assert "ppdu_info->mpdu_len +=" not in body, "MPDU length accounting already exists"
+          pattern = re.compile(r"(?m)^(\\s*)ppdu_info->peer_id = peer_id;$")
+          matches = list(pattern.finditer(s))
+          assert len(matches) == 1, f"Expected one PPDU peer-ID assignment, found {len(matches)}"
+          m = matches[0]
+          indent = m.group(1)
+          addition = "\\n" + indent + "ppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
+          assert "ppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);" not in s, "MPDU length accounting already exists"
+          end = m.end()
           s = s[:end] + addition + s[end:]
           p.write_text(s)
-          print(f"Rebased patch 068 MPDU-length accounting in {p}")
+          print(f"Rebased patch 068 MPDU-length accounting beside peer-ID assignment in {p}")
           PY
 
           # Reapply patch 999's second NULL guard in ieee80211_do_open().
