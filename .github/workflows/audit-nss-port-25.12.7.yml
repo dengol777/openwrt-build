@@ -830,12 +830,12 @@ jobs:
           assert len(files) == 1, f"Expected one prepared ath11k hal_rx.c, found {len(files)}"
           p = files[0]
           s = p.read_text()
-          pattern = re.compile(r"(?m)^(\\s*)ppdu_info->peer_id = peer_id;$")
+          pattern = re.compile(r"(?m)^(\s*)ppdu_info->peer_id = peer_id;$")
           matches = list(pattern.finditer(s))
           assert len(matches) == 1, f"Expected one PPDU peer-ID assignment, found {len(matches)}"
           m = matches[0]
           indent = m.group(1)
-          addition = "\\n" + indent + "ppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
+          addition = "\n" + indent + "ppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
           assert "ppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);" not in s, "MPDU length accounting already exists"
           end = m.end()
           s = s[:end] + addition + s[end:]
