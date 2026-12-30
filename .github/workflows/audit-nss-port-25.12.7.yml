@@ -1071,6 +1071,12 @@ jobs:
               fi
             } >> ../mac80211-diagnostics/nl80211-context.txt
           done < ../mac80211-diagnostics/files.txt
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K HAL_RX SOURCE: $f ====="
+              grep -n -B 35 -A 45 -E 'peer_id|mpdu_len|rx_desc_get_hal_mpdu_len|MPDU_START|MPDU_END' "$f" | head -n 260
+            } >> ../mac80211-diagnostics/ath11k-hal-rx-context.txt
+          done
           find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c' -print | while IFS= read -r f; do
             {
               echo "===== ATH11K DP_RX SOURCE: $f ====="
