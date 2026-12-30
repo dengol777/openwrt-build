@@ -690,21 +690,6 @@ jobs:
           p.write_text(s.replace(old, new, 1))
           print(f"Rebased per-radio peer lookup in {p}")
 
-          # hal_rx.c: the MPDU-length line was independently introduced by patch 068.
-          p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c")
-          s = p.read_text()
-          start = s.index("case HAL_RX_MPDU_START:")
-          end = s.index("\n\t\tbreak;", start)
-          body = s[start:end]
-          assert "ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info)" in body, "Expected MPDU peer-ID lookup"
-          assert "ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info)" in body, "Expected MPDU-length accounting"
-          body = body.replace("ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info)",
-                              "ath11k_hal_rx_mpduinfo_get_peerid(ar->ab, mpdu_info)", 1)
-          body = body.replace("ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info)",
-                              "ar->ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info)", 1)
-          p.write_text(s[:start] + body + s[end:])
-          print(f"Rebased per-radio monitor MPDU parsing in {p}")
-
           # mac.c: peer cleanup must use the radio-local peer list and mutex.
           p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c")
           s = p.read_text()
