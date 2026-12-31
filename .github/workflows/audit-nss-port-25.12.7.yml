@@ -1128,3 +1128,5 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 # Re-trigger audit after narrowing the patch 373 REO hunk filter.
+
+# Trigger NSS compatibility audit after patch-342 rebase.
