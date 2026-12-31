@@ -940,26 +940,38 @@ jobs:
           print(f"Rebased mesh fast-RX declarations in {p}")
           PY
 
-          # Apply the modern-backports NSS ACK-status condition using exact source matching.
+          # Patch 335 moves the 802.3 TX-status handling into ieee80211_8023_xmit_ap().
+          # Apply the NSS ACK-status suppression to that current helper (data-only path).
           python3 - <<'PY'
           from pathlib import Path
+          import re
           matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
-          assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
+          assert len(matches) == 1, f"Expected one prepared tx.c, found {len(matches)}"
           p = matches[0]
           s = p.read_text()
-          old = """\tif (unlikely(!multicast &&
-          \t     (sk_requests_wifi_status(skb->sk) || cookie)))
-          \t\tinfo_id = ieee80211_store_ack_skb(local, skb, &info_flags,
-          \t\t\t\t\t\t  cookie);"""
-          new = """\tif (unlikely(!multicast &&
-          \t     (sk_requests_wifi_status(skb->sk) || cookie) &&
-          \t     !(ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD) &&
-          \t       ieee80211_is_data(fc) && !ieee80211_is_qos_nullfunc(fc))))
-          \t\tinfo_id = ieee80211_store_ack_skb(local, skb, &info_flags,
-          \t\t\t\t\t\t  cookie);"""
-          assert s.count(old) == 1, f"Expected one exact ACK condition in {p}, found {s.count(old)}"
-          p.write_text(s.replace(old, new))
-          print(f"Applied NSS ACK-status adjustment to {p}")
+          m = re.search(r"(?m)^static void ieee80211_8023_xmit_ap\\(", s)
+          assert m, "Could not locate current AP 802.3 TX helper"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{": depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ieee80211_8023_xmit_ap()"
+          body = s[opening:closing]
+          old = """if (unlikely(sk_requests_wifi_status(skb->sk) ||
+          \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)))"""
+          new = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
+          \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)) &&
+          \t  !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD)))"""
+          assert body.count(old) == 1, f"Expected one AP TX-status condition, found {body.count(old)}"
+          body = body.replace(old, new, 1)
+          p.write_text(s[:opening] + body + s[closing:])
+          print(f"Applied NSS ACK-status suppression to current AP helper in {p}")
           PY
           # Reapply the six API-drifted patch 657 tx.c hunks against backports 6.18.67.
           python3 - <<'PY'
