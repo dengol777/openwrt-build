@@ -963,15 +963,19 @@ jobs:
                       break
           assert closing is not None, "Unbalanced ieee80211_8023_xmit_ap()"
           body = s[opening:closing]
-          pattern = re.compile(
-              r"if \\(unlikely\\(sk_requests_wifi_status\\(skb->sk\\) \\|\\|\\s*"
-              r"\\(\\(ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS\\) && !multicast\\)\\)\\)"
-          )
-          replacement = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
+          anchor = "if (unlikely(sk_requests_wifi_status(skb->sk) ||"
+          pos = body.find(anchor)
+          assert pos >= 0, "Could not locate AP TX-status condition in current backports source"
+          close = body.find(")))", pos)
+          assert close >= 0, "Could not locate end of AP TX-status condition"
+          close += 3
+          old = body[pos:close]
+          expected = "((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)"
+          assert expected in old, f"Unexpected AP TX-status condition: {old!r}"
+          new = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
           \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)) &&
           \t  !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD)))"""
-          body, count = pattern.subn(lambda _: replacement, body, count=1)
-          assert count == 1, "Could not uniquely locate AP TX-status condition in current backports source"
+          body = body[:pos] + new + body[close:]
           p.write_text(s[:opening] + body + s[closing:])
           print(f"Applied NSS ACK-status suppression to current AP helper in {p}")
           PY
