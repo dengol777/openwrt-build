@@ -949,7 +949,7 @@ jobs:
           assert len(matches) == 1, f"Expected one prepared tx.c, found {len(matches)}"
           p = matches[0]
           s = p.read_text()
-          m = re.search(r"(?m)^static void ieee80211_8023_xmit_ap\\(", s)
+          m = re.search(r"(?m)^static void ieee80211_8023_xmit_ap\(", s)
           assert m, "Could not locate current AP 802.3 TX helper"
           opening = s.index("{", m.start())
           depth = 0
