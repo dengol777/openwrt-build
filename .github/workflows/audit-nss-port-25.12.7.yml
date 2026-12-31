@@ -963,13 +963,15 @@ jobs:
                       break
           assert closing is not None, "Unbalanced ieee80211_8023_xmit_ap()"
           body = s[opening:closing]
-          old = """if (unlikely(sk_requests_wifi_status(skb->sk) ||
-          \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)))"""
-          new = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
+          pattern = re.compile(
+              r"if \\(unlikely\\(sk_requests_wifi_status\\(skb->sk\\) \\|\\|\\s*"
+              r"\\(\\(ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS\\) && !multicast\\)\\)\\)"
+          )
+          replacement = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
           \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)) &&
           \t  !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD)))"""
-          assert body.count(old) == 1, f"Expected one AP TX-status condition, found {body.count(old)}"
-          body = body.replace(old, new, 1)
+          body, count = pattern.subn(lambda _: replacement, body, count=1)
+          assert count == 1, "Could not uniquely locate AP TX-status condition in current backports source"
           p.write_text(s[:opening] + body + s[closing:])
           print(f"Applied NSS ACK-status suppression to current AP helper in {p}")
           PY
