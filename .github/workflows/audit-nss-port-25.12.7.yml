@@ -1000,20 +1000,10 @@ jobs:
                       if depth == 0: return m.start(), op, i
               raise AssertionError(f"Unbalanced function: {signature}")
 
-          # Preserve TX-status requests supplied by cfg80211/control-port callers.
-          a, op, end = function_span(s, r"static void ieee80211_8023_xmit\(")
-          body = s[op:end]
-          old = """if (unlikely(sk_requests_wifi_status(skb->sk) &&
-          \t     !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD))) {"""
-          new = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
-          \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)) &&
-          \t  !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD))) {"""
-          assert body.count(old) == 1, "Could not uniquely locate regular 802.3 TX status condition"
-          body = body.replace(old, new, 1)
-          old_ack = "&info->flags, NULL);"
-          assert body.count(old_ack) == 1, "Could not uniquely locate regular TX ACK cookie argument"
-          body = body.replace(old_ack, "&info->flags, cookie);", 1)
-          s = s[:op] + body + s[end:]
+          # TX-status and ACK-cookie propagation is handled in ieee80211_8023_xmit_ap()
+          # by the earlier NSS ACK-status rebase. The legacy regular helper no longer
+          # owns this logic in backports 6.18.67, so skip the obsolete patch-657 hunk.
+          print("Skipped obsolete patch-657 regular TX-status hunk; AP helper owns TX status")
 
           # Thread control-port flags through the current static 802.3 helper.
           sig = r"static void __ieee80211_subif_start_xmit_8023\(struct sk_buff \*skb,\s*struct net_device \*dev\)"
