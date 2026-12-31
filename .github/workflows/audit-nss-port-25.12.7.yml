@@ -904,6 +904,7 @@ jobs:
           print(f"Inspected modern ieee80211_8023_xmit() in {p}: {sta_refs} direct STA member references; legacy patch-342 guard requires semantic review against current function")
           PY
           # Capture the exact modern AP TX call-site for a semantics-preserving rebase.
+          mkdir -p ../mac80211-diagnostics
           python3 - <<'PY'
           from pathlib import Path
           matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
