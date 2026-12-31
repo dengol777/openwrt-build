@@ -1018,9 +1018,11 @@ jobs:
           head = re.sub(r"struct net_device \*dev\)", "struct net_device *dev,\\n\\t\\t\\t\\t\\t      u32 info_flags, u32 ctrl_flags, u64 *cookie)", head, count=1)
           body = s[op:end]
           # EAPOL is allowed through 802.3 offload only when the vif advertises encapsulation offload.
-          anchor = "\\tstruct sta_info *sta;\\n"
-          assert body.count(anchor) == 1, "Could not locate STA declaration in 802.3 helper"
-          body = body.replace(anchor, anchor + "\\tbool is_eapol;\\n", 1)
+          anchor_re = re.compile(r"(?m)^\\s*struct sta_info \\*sta;\\s*$")
+          declarations = list(anchor_re.finditer(body))
+          assert len(declarations) == 1, f"Could not uniquely locate STA declaration in 802.3 helper: {len(declarations)}"
+          decl = declarations[0]
+          body = body[:decl.end()] + "\\n\\tbool is_eapol;" + body[decl.end():]
           early = """\\tif (unlikely(sdata->control_port_protocol == ehdr->h_proto))
           \\t\\tgoto skip_offload;
           \\n          """
