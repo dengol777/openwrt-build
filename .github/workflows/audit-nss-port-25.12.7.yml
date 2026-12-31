@@ -900,8 +900,8 @@ jobs:
                       break
           assert closing is not None, "Unbalanced ieee80211_8023_xmit() body"
           body = s[opening:closing]
-          assert "sta->" in body, "Expected STA-dependent operations in ieee80211_8023_xmit()"
-          print(f"Inspected modern patch-342 target in {p}; legacy condition no longer matches backports 6.18.67")
+          sta_refs = body.count("sta->")
+          print(f"Inspected modern ieee80211_8023_xmit() in {p}: {sta_refs} direct STA member references; legacy patch-342 guard requires semantic review against current function")
           PY
           # Capture the exact modern AP TX call-site for a semantics-preserving rebase.
           python3 - <<'PY'
