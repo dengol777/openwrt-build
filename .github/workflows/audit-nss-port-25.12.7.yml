@@ -627,7 +627,7 @@ jobs:
           KERNEL_DIR="$(find build_dir/target-*/linux-*/linux-* -maxdepth 0 -type d | head -n 1)"
           test -n "$KERNEL_DIR"
           make -C "$KERNEL_DIR" ARCH=arm64 olddefconfig
-          grep -q '^CONFIG_SKB_RECYCLER=y
+          grep -qx 'CONFIG_SKB_RECYCLER=y' "$KERNEL_DIR/.config"
       - name: Prepare mac80211 and apply NSS ath11k patches
         working-directory: openwrt
         run: |
