@@ -979,20 +979,15 @@ jobs:
           p.write_text(s[:opening] + body + s[closing:])
           print(f"Applied NSS ACK-status suppression to current AP helper in {p}")
           PY
-          # Reapply the six API-drifted patch 657 tx.c hunks against backports 6.18.67.
+          # Reapply patch 657 against the current backports 6.18.67 function layout.
           python3 - <<'PY'
           from pathlib import Path
           import re
+
           files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
           assert len(files) == 1, f"Expected one prepared tx.c, found {len(files)}"
           p = files[0]
           s = p.read_text()
-
-          # The second call site in __ieee80211_subif_start_xmit() still has the old signature.
-          old_call = "ieee80211_8023_xmit(sdata, dev, sta, key, skb);"
-          new_call = "ieee80211_8023_xmit(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);"
-          assert s.count(old_call) == 1, f"Expected one remaining legacy xmit call, found {s.count(old_call)}"
-          s = s.replace(old_call, new_call, 1)
 
           def function_span(src, signature):
               m = re.search(signature, src, re.M)
@@ -1006,53 +1001,44 @@ jobs:
                       if depth == 0: return m.start(), op, i
               raise AssertionError(f"Unbalanced function: {signature}")
 
-          # TX-status and ACK-cookie propagation is handled in ieee80211_8023_xmit_ap()
-          # by the earlier NSS ACK-status rebase. The legacy regular helper no longer
-          # owns this logic in backports 6.18.67, so skip the obsolete patch-657 hunk.
-          print("Skipped obsolete patch-657 regular TX-status hunk; AP helper owns TX status")
-
-          # Thread control-port flags through the current static 802.3 helper.
+          # Thread control-port metadata through the 802.3 helper.
           sig = r"static void __ieee80211_subif_start_xmit_8023\(struct sk_buff \*skb,\s*struct net_device \*dev\)"
           a, op, end = function_span(s, sig)
           head = s[a:op]
-          head = re.sub(r"struct net_device \*dev\)", "struct net_device *dev,\\n\\t\\t\\t\\t\\t      u32 info_flags, u32 ctrl_flags, u64 *cookie)", head, count=1)
+          head = re.sub(r"struct net_device \*dev\)", "struct net_device *dev,\n\t\t\t\t\t      u32 info_flags, u32 ctrl_flags, u64 *cookie)", head, count=1)
           body = s[op:end]
-          # EAPOL is allowed through 802.3 offload only when the vif advertises encapsulation offload.
           anchor = "struct sta_info *sta;"
-          assert body.count(anchor) == 1, f"Could not uniquely locate STA declaration in 802.3 helper: {body.count(anchor)}"
-          pos = body.index(anchor) + len(anchor)
-          body = body[:pos] + "\n\tbool is_eapol;" + body[pos:]
-          early = """\\tif (unlikely(sdata->control_port_protocol == ehdr->h_proto))
-          \\t\\tgoto skip_offload;
-          \\n          """
-          assert body.count(early) == 1, "Could not locate old unconditional EAPOL bypass"
-          body = body.replace(early, "\\tis_eapol = (sdata->control_port_protocol == ehdr->h_proto);\\n\\n", 1)
-          old_auth = """} else if (unlikely(IS_ERR_OR_NULL(sta) || !sta->uploaded ||
-          \\t   !test_sta_flag(sta, WLAN_STA_AUTHORIZED))) {"""
+          assert body.count(anchor) == 1, f"Expected one STA declaration, got {body.count(anchor)}"
+          body = body.replace(anchor, anchor + "\n\tbool is_eapol;", 1)
+
+          # Replace the unconditional EAPOL bypass using whitespace-tolerant matching.
+          bypass = re.compile(r"(?m)^\s*if \(unlikely\(sdata->control_port_protocol == ehdr->h_proto\)\)\s*\n\s*goto skip_offload;\s*\n")
+          body, n = bypass.subn("\n\tis_eapol = (sdata->control_port_protocol == ehdr->h_proto);\n\n", body, count=1)
+          assert n == 1, "Could not uniquely replace unconditional EAPOL bypass"
+
+          old_auth = re.compile(r"\} else if \(unlikely\(IS_ERR_OR_NULL\(sta\) \|\| !sta->uploaded \|\|\s*\n\s*!test_sta_flag\(sta, WLAN_STA_AUTHORIZED\)\)\) \{")
           new_auth = """} else if (unlikely(IS_ERR_OR_NULL(sta) || !sta->uploaded ||
-          \\t   (!test_sta_flag(sta, WLAN_STA_AUTHORIZED) && !is_eapol) ||
-          \\t   (is_eapol && !(sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)))) {"""
-          assert body.count(old_auth) == 1, "Could not locate STA authorization condition"
-          body = body.replace(old_auth, new_auth, 1)
-          body = body.replace("ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb);",
-                              "ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);", 1)
-          body = body.replace("ieee80211_8023_xmit(sdata, dev, sta, key, skb);",
-                              "ieee80211_8023_xmit(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);", 1)
-          s = s[:a] + head + s[op:op] + body + s[end:]
+                         (!test_sta_flag(sta, WLAN_STA_AUTHORIZED) && !is_eapol) ||
+                         (is_eapol && !(sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)))) {"""
+          body, n = old_auth.subn(lambda _: new_auth, body, count=1)
+          assert n == 1, "Could not uniquely update STA authorization condition"
 
-          # Normal netdev traffic enters the helper with empty control-port metadata.
-          s = s.replace("__ieee80211_subif_start_xmit_8023(skb, dev);",
-                        "__ieee80211_subif_start_xmit_8023(skb, dev, 0, 0, NULL);")
+          call_old = "ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb);"
+          call_new = "ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);"
+          assert body.count(call_old) == 1, "Expected one AP xmit call in helper"
+          body = body.replace(call_old, call_new, 1)
+          s = s[:a] + head + body + s[end:]
 
-          # Control-port EAPOL traffic must enter the 802.3 path with its flags/cookie.
-          old_entry = """if (sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
-          \\t\\tieee80211_subif_start_xmit_8023(skb, skb->dev);
-          \\telse"""
-          new_entry = """if (sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
-          \\t\\t__ieee80211_subif_start_xmit_8023(skb, skb->dev, flags, ctrl_flags, cookie);
-          \\telse"""
-          assert s.count(old_entry) == 1, "Could not locate control-port 802.3 dispatch"
-          s = s.replace(old_entry, new_entry, 1)
+          # Normal data traffic supplies empty control-port metadata.
+          normal_call = "__ieee80211_subif_start_xmit_8023(skb, dev);"
+          assert s.count(normal_call) == 2, f"Expected two normal helper calls, found {s.count(normal_call)}"
+          s = s.replace(normal_call, "__ieee80211_subif_start_xmit_8023(skb, dev, 0, 0, NULL);")
+
+          # Control-port EAPOL traffic supplies the flags and ACK cookie.
+          entry = re.compile(r"(?m)^(\s*)if \(sdata->vif\.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED\)\s*\n\s*ieee80211_subif_start_xmit_8023\(skb, skb->dev\);")
+          s, n = entry.subn(lambda m: m.group(1) + "if (sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)\n" + m.group(1) + "\t__ieee80211_subif_start_xmit_8023(skb, skb->dev, flags, ctrl_flags, cookie);", s, count=1)
+          assert n == 1, "Could not update control-port 802.3 dispatch"
+
           p.write_text(s)
           print(f"Rebased patch 657 EAPOL/control-port handling in {p}")
           PY
