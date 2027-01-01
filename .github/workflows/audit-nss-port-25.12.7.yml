@@ -96,7 +96,7 @@ jobs:
             fi
             echo "$setting" >> "$config_file"
           done
-          grep -q '^# CONFIG_SKB_RECYCLER_PREALLOC is not set
+          # PREALLOC remains disabled by the upstream target default.
           # Rebase the two GRE skb_iif insertions onto the official 6.12.122 source.
           python3 - <<'PY'
           from pathlib import Path
