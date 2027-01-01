@@ -1101,14 +1101,13 @@ jobs:
             grep -qx "${symbol}=y" .config || { echo "::error::Missing required config: ${symbol}"; exit 1; }
           done
           if grep -qx 'CONFIG_PACKAGE_ip-tiny=y' .config; then echo "::error::ip-tiny selected instead of ip-full"; exit 1; fi
-          make download -j8
 
       - name: Compile NSS firmware
         working-directory: openwrt
         timeout-minutes: 260
         run: |
           set -o pipefail
-          make -j2 V=s 2>&1 | tee ../compile-nss.log
+          make -j4 V=s 2>&1 | tee ../compile-nss.log
 
       - name: Verify and package NSS firmware
         if: success()
@@ -1232,5 +1231,3 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 # Re-trigger audit after narrowing the patch 373 REO hunk filter.
-
-# Trigger NSS compatibility audit after patch-342 rebase.
