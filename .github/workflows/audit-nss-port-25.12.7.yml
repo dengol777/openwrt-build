@@ -90,7 +90,8 @@ jobs:
             echo 'CONFIG_SKB_RECYCLER=y' >> "$config_file"
           grep -q '^CONFIG_SKB_RECYCLER_MULTI_CPU=y$' "$config_file" || \
             echo 'CONFIG_SKB_RECYCLER_MULTI_CPU=y' >> "$config_file"
-          grep -q '^# CONFIG_SKB_RECYCLER_PREALLOC is not set
+          grep -q '^# CONFIG_SKB_RECYCLER_PREALLOC is not set$' "$config_file" || \
+            echo '# CONFIG_SKB_RECYCLER_PREALLOC is not set' >> "$config_file"
           # Rebase the two GRE skb_iif insertions onto the official 6.12.122 source.
           python3 - <<'PY'
           from pathlib import Path
