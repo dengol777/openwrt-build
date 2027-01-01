@@ -627,8 +627,13 @@ jobs:
           # before OpenWrt starts the kernel module build (syncconfig otherwise prompts and fails).
           KERNEL_DIR="$(find build_dir/target-*/linux-*/linux-* -maxdepth 0 -type d | head -n 1)"
           test -n "$KERNEL_DIR"
+          # The NSS Kconfig adds SKB_RECYCLE_SIZE without a default. Set it explicitly
+          # so the later kernel syncconfig never enters interactive restart-config mode.
+          grep -q '^CONFIG_SKB_RECYCLE_SIZE=' "$KERNEL_DIR/.config" || \
+            echo 'CONFIG_SKB_RECYCLE_SIZE=2304' >> "$KERNEL_DIR/.config"
           make -C "$KERNEL_DIR" ARCH=arm64 olddefconfig
           grep -qx 'CONFIG_SKB_RECYCLER=y' "$KERNEL_DIR/.config"
+          grep -qx 'CONFIG_SKB_RECYCLE_SIZE=2304' "$KERNEL_DIR/.config"
       - name: Prepare mac80211 and apply NSS ath11k patches
         working-directory: openwrt
         run: |
