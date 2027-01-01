@@ -16,7 +16,7 @@ concurrency:
 jobs:
   audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 360
     steps:
       - name: Install build dependencies
         run: |
@@ -1105,7 +1105,7 @@ jobs:
 
       - name: Compile NSS firmware
         working-directory: openwrt
-        timeout-minutes: 330
+        timeout-minutes: 260
         run: |
           set -o pipefail
           make -j2 V=s 2>&1 | tee ../compile-nss.log
