@@ -1023,7 +1023,7 @@ jobs:
           body, n = old_auth.subn(lambda _: new_auth, body, count=1)
           assert n == 1, "Could not uniquely update STA authorization condition"
 
-          call_old = "ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb);"
+          call_old = "ieee80211_8023_xmit(sdata, dev, sta, key, skb);"
           call_new = "ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);"
           assert body.count(call_old) == 1, "Expected one AP xmit call in helper"
           body = body.replace(call_old, call_new, 1)
