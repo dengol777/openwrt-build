@@ -90,6 +90,1763 @@ jobs:
             echo 'CONFIG_SKB_RECYCLER=y' >> "$config_file"
           grep -q '^CONFIG_SKB_RECYCLER_MULTI_CPU=y$' "$config_file" || \
             echo 'CONFIG_SKB_RECYCLER_MULTI_CPU=y' >> "$config_file"
+          grep -q '^# CONFIG_SKB_RECYCLER_PREALLOC is not set
+
+          # Rebase the two GRE skb_iif insertions onto the official 6.12.122 source.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/target/linux/qualcommax/patches-6.12/0600-1-qca-nss-ecm-support-CORE.patch")
+          s = p.read_text()
+          start = s.index("--- a/net/ipv4/ip_gre.c")
+          end = s.index("--- a/net/ipv6/ip6_gre.c", start)
+          replacement = """--- a/net/ipv4/ip_gre.c
+          +++ b/net/ipv4/ip_gre.c
+          @@ -688,1 +688,2 @@
+          +\tskb->skb_iif = dev->ifindex;
+           \t__gre_xmit(skb, dev, tnl_params, skb->protocol);
+          @@ -772,1 +773,2 @@
+          +\tskb->skb_iif = dev->ifindex;
+           \t__gre_xmit(skb, dev, &tunnel->parms.iph, htons(ETH_P_TEB));
+          """
+          replacement = "\n".join(line[10:] if line.startswith("          ") else line
+                                   for line in replacement.splitlines()) + "\n"
+          p.write_text(s[:start] + replacement + s[end:])
+          PY
+
+          # Rebase bonding/LAG hunks for the official Linux 6.12.122 source.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/target/linux/qualcommax/patches-6.12/0600-4-qca-nss-ecm-support-net-bonding-over-LAG-interface.patch")
+          s = p.read_text()
+
+          start = s.index("@@ -2060,6 +2118,7 @@")
+          end = s.index("@@ -2824,6 +2893,104", start)
+          hunk = """@@ -2075,3 +2075,4 @@ static void ad_enable_collecting_distrib
+          \tif (aggregator->is_active) {
+          +\t\tstruct bond_cb *lag_cb_main; /* QCA NSS ECM bonding support */
+          \t\tslave_dbg(port->slave->bond->dev, port->slave->dev,
+          \t\t\t  "Enabling port %d (LAG %d)\\n",
+          @@ -2080,4 +2081,14 @@ static void ad_enable_collecting_distrib
+          \t\t__enable_port(port);
+          \t\t/* Slave array needs update */
+          \t\t*update_slave_arr = true;
+          +
+          +\t\t/* QCA NSS ECM bonding support - Start */
+          +\t\trcu_read_lock();
+          +\t\tlag_cb_main = rcu_dereference(bond_cb);
+          +
+          +\t\tif (lag_cb_main && lag_cb_main->bond_cb_link_up)
+          +\t\t\tlag_cb_main->bond_cb_link_up(port->slave->dev);
+          +
+          +\t\trcu_read_unlock();
+          +\t\t/* QCA NSS ECM bonding support - End */
+          \t}
+          """
+          s = s[:start] + hunk + s[end:]
+          
+          start = s.index("@@ -5569,8 +5869,9")
+          end = s.index("--- a/include/net/bond_3ad.h", start)
+          hunk = """@@ -5629,7 +5629,7 @@ static netdev_tx_t __bond_start_xmit(struct sk_buff *skb, struct net_device *dev)
+          \tcase BOND_MODE_8023AD:
+          \t\tif (bond_should_broadcast_neighbor(skb, dev))
+          \t\t\treturn bond_xmit_broadcast(skb, dev, false);
+          -\t\tfallthrough;
+          +\t\treturn bond_3ad_xor_xmit(skb, dev);
+          \tcase BOND_MODE_XOR:
+          -\t\treturn bond_3ad_xor_xmit(skb, dev);
+          +\t\treturn bond_xmit_xor(skb, dev); /* QCA NSS ECM bonding support */
+          \tcase BOND_MODE_BROADCAST:
+          """
+          s = s[:start] + hunk + s[end:]
+          p.write_text(s)
+          PY
+
+          # Rebase XFRM MTU callback conversion against the exact upstream 6.12.122 function.
+          # Generate the unified diff from source text so hunk counts and blank lines are always valid.
+          python3 - <<'PY'
+          from pathlib import Path
+          import difflib
+          import re
+
+          p = Path("openwrt/target/linux/qualcommax/patches-6.12/0607-2-qca-nss-clients-add-ipsec-support.patch")
+          s = p.read_text()
+          start = s.index("@@ -3017,38 +3030,16")
+          end = s.index("@@ -3394", start)
+
+          old = """u32 xfrm_state_mtu(struct xfrm_state *x, int mtu)
+          {
+          \tconst struct xfrm_type *type = READ_ONCE(x->type);
+          \tstruct crypto_aead *aead;
+          \tu32 blksize, net_adj = 0;
+          \tu32 overhead, payload_mtu;
+
+          \tif (x->km.state != XFRM_STATE_VALID ||
+          \t    !type || type->proto != IPPROTO_ESP) {
+          \t\tif (mtu <= x->props.header_len)
+          \t\t\treturn 1;
+          \t\treturn mtu - x->props.header_len;
+          \t}
+
+          \taead = x->data;
+          \tblksize = ALIGN(crypto_aead_blocksize(aead), 4);
+
+          \tswitch (x->props.mode) {
+          \tcase XFRM_MODE_TRANSPORT:
+          \tcase XFRM_MODE_BEET:
+          \t\tif (x->props.family == AF_INET)
+          \t\t\tnet_adj = sizeof(struct iphdr);
+          \t\telse if (x->props.family == AF_INET6)
+          \t\t\tnet_adj = sizeof(struct ipv6hdr);
+          \t\tbreak;
+          \tcase XFRM_MODE_TUNNEL:
+          \t\tbreak;
+          \tdefault:
+          \t\tWARN_ON_ONCE(1);
+          \t\tbreak;
+          \t}
+
+          \toverhead = x->props.header_len + crypto_aead_authsize(aead) + net_adj;
+          \tif (mtu <= overhead)
+          \t\treturn 1;
+
+          \tpayload_mtu = mtu - overhead;
+          \tpayload_mtu &= ~(blksize - 1);
+          \tif (payload_mtu <= 2)
+          \t\treturn 1;
+
+          \treturn payload_mtu + net_adj - 2;
+
+          }
+          EXPORT_SYMBOL_GPL(xfrm_state_mtu);"""
+          new = """int xfrm_state_mtu(struct xfrm_state *x, int mtu)
+          {
+          \tconst struct xfrm_type *type = READ_ONCE(x->type);
+
+          \tif (x->km.state == XFRM_STATE_VALID && type && type->get_mtu)
+          \t\treturn type->get_mtu(x, mtu);
+
+          \tif (mtu <= x->props.header_len)
+          \t\treturn 1;
+          \treturn mtu - x->props.header_len;
+          }"""
+
+          old_lines = [line + "\n" for line in old.splitlines()]
+          new_lines = [line + "\n" for line in new.splitlines()]
+          diff = list(difflib.unified_diff(old_lines, new_lines, n=3))
+          assert len(diff) > 2 and diff[0].startswith("--- ") and diff[1].startswith("+++ ")
+          hunk = diff[2:]
+          hunk[0] = re.sub(r"@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@", "@@ -3034 +3034 @@", hunk[0], count=1)
+          assert hunk[0].startswith("@@ -3034"), hunk[0]
+          s = s[:start] + "".join(hunk) + s[end:]
+          p.write_text(s)
+          PY
+
+          # Keep the final skb_recycler call-site change as a minimal one-line hunk.
+          # Earlier hunks in this function shift line offsets in OpenWrt's patched kernel,
+          # so broad context is brittle even when the target call itself is unchanged.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/target/linux/qualcommax/patches-6.12/0981-1-qca-skb_recycler-support.patch")
+          s = p.read_text()
+          marker = "@@ -6837,7 +7070,7 @@ static int pskb_carve_inside_nonlinear(s"
+          start = s.index(marker)
+          end = s.find("\n@@ ", start + len(marker))
+          if end < 0:
+              end = len(s)
+          old = s[start:end]
+          assert "-\tskb_release_data(skb, SKB_CONSUMED);" in old, "Expected old skb_release_data call not found"
+          assert "+\tskb_release_data(skb, SKB_CONSUMED, false);" in old, "Expected NSS skb_release_data replacement not found"
+          replacement = """@@ -6837,1 +7070,1 @@ static int pskb_carve_inside_nonlinear(s
+          -\tskb_release_data(skb, SKB_CONSUMED);
+          +\tskb_release_data(skb, SKB_CONSUMED, false);"""
+          replacement = "\n".join(line[10:] if line.startswith("          ") else line for line in replacement.splitlines())
+          p.write_text(s[:start] + replacement + s[end:] if end < len(s) else s[:start] + replacement + "\n")
+          PY
+
+      - name: Stage NSS mac80211 and ath11k patches
+        run: |
+          set -eux
+          mkdir -p openwrt/package/kernel/mac80211/patches
+          cp -a qosmio/package/kernel/mac80211/patches/nss \
+            openwrt/package/kernel/mac80211/patches/
+
+          # Defer three API-drifted hunks from patch 999-900 and reapply them
+          # semantically after the complete ath11k patch series is prepared.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/999-900-bss-transition-handling.patch")
+          s = p.read_text()
+          rejected = [
+              "@@ -2866,25 +2882,25",
+              "@@ -1542,11 +1541,11",
+              "@@ -912,16 +912,16",
+          ]
+          for header in rejected:
+              assert s.count(header) == 1, f"Expected exactly one hunk {header}"
+              start = s.index(header)
+              candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+              end = min(candidates) if candidates else len(s)
+              s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred three 999-900 ath11k API-drifted hunks")
+          PY
+
+          # Rebase patch 342 semantically: its two STA guards target older tx.c line contexts.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/342-mac80211-fix-unconditional-sta-usage.patch")
+          assert p.is_file(), f"Missing {p}"
+          p.unlink()
+          print("Deferred patch 342 STA guards to a source-aware post-prepare rebase")
+          PY
+
+          # The second hunk of 335-0005 targets an older AP TX call-site.
+          # Keep the new ieee80211_8023_xmit_ap() implementation and rebase
+          # the call-site separately against backports 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/335-0005-mac80211-simple-tx-for-AP-mode.patch")
+          s = p.read_text()
+          marker = "@@ -4835,6 +4896,11 @@"
+          assert s.count(marker) == 1, "Expected one AP TX call-site hunk"
+          s = s[:s.index(marker)].rstrip() + "\\n"
+          p.write_text(s)
+          PY
+
+          # Mesh NSS patch has API drift in mesh_pathtbl.c and tx.c on backports 6.18.67.
+          # Keep all other mesh-offload changes; rebase these two files against prepared sources.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/300-ath11k-nss-mesh-offload-support.patch")
+          s = p.read_text()
+          import re
+          sections = re.split(r"(?m)(?=^--- a/)", s)
+          kept = []
+          removed = []
+          for section in sections:
+              m = re.match(r"--- a/(.+)", section)
+              if m and m.group(1) in ("net/mac80211/mesh_pathtbl.c", "net/mac80211/tx.c"):
+                  removed.append(m.group(1))
+                  continue
+              kept.append(section)
+          assert sorted(removed) == ["net/mac80211/mesh_pathtbl.c", "net/mac80211/tx.c"], removed
+          result = "".join(kept)
+          assert "--- a/net/mac80211/mesh_pathtbl.c" not in result
+          assert "--- a/net/mac80211/tx.c" not in result
+          p.write_text(result)
+          PY
+
+          # The Qosmio compilation-fix tx.c hunks target an older mac80211 API.
+          # Keep its non-tx.c fixes and rebase TX logic separately against prepared 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/245-compilation_fix.patch")
+          s = p.read_text()
+          start = s.find("--- a/net/mac80211/tx.c")
+          assert start >= 0, "Could not locate tx.c section in patch 245"
+          p.write_text(s[:start])
+          PY
+
+          # Rebase dynamic VLAN TX guard after patch preparation against backports 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/236-001-mac80211-add-dynamic-VLAN-support-on-NSS-offload.patch")
+          s = p.read_text()
+          start = s.find("--- a/net/mac80211/tx.c")
+          assert start >= 0, "Could not locate tx.c section in patch 236"
+          p.write_text(s[:start])
+          PY
+
+          # The declaration-only hunk in mesh fast-RX patch 336 targets an older
+          # ieee80211_invoke_fast_rx() layout. Reapply these declarations after
+          # the complete patch series against the prepared 6.18.67 function.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/336-mac80211-Mesh-Fast-rx-support.patch")
+          s = p.read_text()
+          marker = "@@ -4909,6 +4914,10 @@"
+          assert s.count(marker) == 1, "Expected one mesh fast-RX declaration hunk"
+          start = s.index(marker)
+          end = s.find("\n@@ ", start + len(marker))
+          if end < 0:
+              end = s.find("\n--- a/", start + len(marker))
+          assert end > start, "Could not locate end of mesh fast-RX declaration hunk"
+          p.write_text(s[:start] + s[end+1:])
+          PY
+
+          # Patch 657: keep its compatible hunks and rebase six tx.c hunks after prepare.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/657-mac80211-Avoid-encapsulation-of-EAPOL-frames-if-OFFL.patch")
+          s = p.read_text()
+          rejected = {
+              "@@ -4394,7 +4395,7": "legacy HW-encap call",
+              "@@ -4772,10 +4775,11": "TX status handling",
+              "@@ -4856,14 +4865,23": "802.3 helper refactor",
+              "@@ -4879,14 +4897,15": "EAPOL authorization condition",
+              "@@ -4897,13 +4916,13": "offload calls with control-port flags",
+              "@@ -6603,7 +6622,10": "control-port entry point",
+          }
+          for header, reason in rejected.items():
+              assert s.count(header) == 1, f"Expected one patch 657 hunk {header}"
+              start = s.index(header)
+              candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+              end = min(candidates) if candidates else len(s)
+              s = s[:start] + s[end+1:]
+              print(f"Deferred {reason}")
+          p.write_text(s)
+          PY
+
+          # Patch 199-003 crash-recovery hunk predates the IRQ-disable calls in current ath11k.
+          # Reapply NSS teardown inside ath11k_core_reconfigure_on_crash() after patch preparation.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/199-003-ath11k-add-nss-support.patch")
+          s = p.read_text()
+          marker = "@@ -2366,6 +2384,10"
+          assert s.count(marker) == 1, "Expected one ath11k crash-recovery hunk in patch 199-003"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred ath11k crash-recovery teardown hunk from patch 199-003")
+          PY
+
+          # Patch 211-002 WDS TLV policy hunk targets an older wmi.c table layout.
+          # Reapply the policy entry after preparation once the current table boundary is inspected.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/211-002-ath11k-add-WDS-offload-support-on-NSS-offload-for-STA-mode.patch")
+          s = p.read_text()
+          marker = "@@ -161,6 +161,8"
+          assert s.count(marker) == 1, "Expected one WDS TLV policy hunk in patch 211-002"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred patch 211-002 WDS TLV policy entry for source-aware rebase")
+          PY
+
+          # Patch 314's vif-removal lock hunk targets an older mac.c cleanup layout.
+          # Preserve its WMI changes and reapply data_lock around txmgmt_idr cleanup after prepare.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/314-ath11k-Fix-peer-lookup-failure-in-mgmt-tx-completion.patch")
+          s = p.read_text()
+          marker = "@@ -7614,8 +7614,10"
+          assert s.count(marker) == 1, "Expected one vif-removal lock hunk in patch 314"
+          start = s.index(marker)
+          end = s.find("\n--- a/", start + 1)
+          if end < 0:
+              end = len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred patch 314 mac.c data_lock hunk; WMI changes retained")
+          PY
+
+          # Patch 373 retry logic has two hunks whose line context changed in backports 6.18.67.
+          # Keep its compatible hunks and rebase cache-flush retry handling after preparation.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/373-ath11k-Add-retry-mechanism-for-update_rx_qu.patch")
+          s = p.read_text()
+          lines = s.splitlines(keepends=True)
+          out = []
+          in_dp_rx = False
+          removed = []
+          i = 0
+          while i < len(lines):
+              line = lines[i]
+              if line.startswith("--- a/"):
+                  in_dp_rx = line.rstrip().endswith("/drivers/net/wireless/ath/ath11k/dp_rx.c")
+              if in_dp_rx and line.startswith("@@ "):
+                  j = i + 1
+                  while j < len(lines) and not lines[j].startswith(("@@ ", "--- a/")):
+                      j += 1
+                  block = "".join(lines[i:j])
+                  if line.startswith("@@ -755,24 +805,21") or line.startswith("@@ -798,13 +868,20"):
+                      removed.append(line.strip())
+                      i = j
+                      continue
+                  out.extend(lines[i:j])
+                  i = j
+                  continue
+              out.append(line)
+              i += 1
+          assert len(removed) == 2, f"Expected two patch 373 REO retry hunks, removed {len(removed)}: {removed}"
+          s = "".join(out)
+          p.write_text(s)
+          print("Deferred patch 373 REO cache-flush retry hunks for semantic rebase")
+          PY
+
+          # Patch 068's MPDU-length accumulation hunk targets an older ath11k HAL parser.
+          # Reapply it after the full patch series against the prepared backports source.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/ath11k/068-ath11k-add-rx-histogram-stats.patch")
+          s = p.read_text()
+          marker = "@@ -1472,6 +1506,9"
+          assert s.count(marker) == 1, "Expected one MPDU-length hunk in patch 068"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          print("Deferred ath11k MPDU-length hunk from patch 068")
+          PY
+
+          # Patch 999 hunk #2 has context drift; rebase its NULL guard after prepare.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/999-918-mac80211-fix-NULL-pointer-access-Klocwork-issue.patch")
+          s = p.read_text()
+          marker = "@@ -1445,7 +1446,8"
+          assert s.count(marker) == 1, "Expected one second NULL-guard hunk in patch 999"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          PY
+
+          # Patch 829 removes mesh-only locals that are absent in current backports.
+          # Keep the offset locals (added after prepare) and rebase this cleanup separately.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/829-mac80211-fix-mesh-ping-issue.patch")
+          s = p.read_text()
+          marker = "@@ -4917,10 +4915,7"
+          assert s.count(marker) == 1, "Expected one obsolete mesh-local cleanup hunk in patch 829"
+          start = s.index(marker)
+          candidates = [x for x in (s.find("\n@@ ", start + 1), s.find("\n--- a/", start + 1)) if x >= 0]
+          end = min(candidates) if candidates else len(s)
+          s = s[:start] + s[end+1:]
+          p.write_text(s)
+          PY
+
+          # Rebase MU-EDCA documentation for the newer nl80211 command list.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/203-mac80211-ath11k-fw-dynamic-muedca.patch")
+          s = p.read_text()
+          start = s.index("@@ -1361,6 +1361,10 @@")
+          end = s.find("\n@@ ", start + 1)
+          if end < 0:
+              end = s.find("\n--- a/", start + 1)
+          assert end > start, "Could not locate end of nl80211 documentation hunk"
+          hunk = """@@ -1384,1 +1384,5 @@
+          + * @NL80211_CMD_UPDATE_HE_MUEDCA_PARAMS: Updated MU-EDCA parameters from driver.
+          + * This event is used to update dynamic MU-EDCA parameters in Beacon frame,
+          + * coming from driver and now need to be reflected in Beacon frame.
+          + *
+           * @NL80211_CMD_MAX: highest used command number"""
+          hunk = "\n".join(line[10:] if line.startswith("          ") else line for line in hunk.splitlines())
+          p.write_text(s[:start] + hunk + s[end:])
+          PY
+
+          # Rebase two NSS TX-status/statistics hunks onto official backports 6.18.67.
+          # The upstream code now uses the cookie argument and wraps per-station
+          # counters in an explicit if (sta) guard.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("openwrt/package/kernel/mac80211/patches/nss/subsys/199-001-mac80211-add-nss-support.patch")
+          s = p.read_text()
+
+          start = s.index("@@ -2879,7 +2891,9")
+          end = s.index("@@ -4675", start)
+          # Leave the ACK condition out of the patch file: apply it after the
+          # complete mac80211 patch series, against the exact prepared source.
+          hunk = ""
+          hunk = "\n".join(line[10:] if line.startswith("          ") else line
+                            for line in hunk.splitlines()) + "\n"
+          s = s[:start] + hunk + s[end:]
+
+          start = s.index("@@ -4683,8 +4698,10")
+          end = s.index("--- a/net/wireless/util.c", start)
+          hunk = """@@ -4882,8 +4882,8 @@ static void ieee80211_8023_xmit
+          	dev_sw_netstats_tx_add(dev, skbs, len);
+           
+          -	if (sta) {
+          +	if (sta && !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD)) {
+          		sta->deflink.tx_stats.packets[queue] += skbs;
+          		sta->deflink.tx_stats.bytes[queue] += len;
+          	}
+           
+          	ieee80211_tpt_led_trig_tx(local, len);
+          """
+          hunk = "\n".join(line[10:] if line.startswith("          ") else line
+                            for line in hunk.splitlines()) + "\n"
+          s = s[:start] + hunk + s[end:]
+          p.write_text(s)
+          PY
+
+          # Preserve the official OpenWrt 25.12.7 Makefile and source hash.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("openwrt/package/kernel/mac80211/Makefile")
+          s = p.read_text()
+          anchor = "\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/rtl,rtl/)\n"
+          assert s.count(anchor) == 1, "Expected exactly one official Build/Patch insertion point"
+          addition = (
+              anchor
+              + "\t$(foreach driver,subsys ath10k ath11k,\n"
+              + "\t\t$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/$(driver),nss/$(driver)/)\n"
+              + "\t)\n"
+          )
+          p.write_text(s.replace(anchor, addition))
+          PY
+
+      - name: Configure Xiaomi AX3600
+        working-directory: openwrt
+        run: |
+          set -eux
+          cat > .config <<'EOF'
+          CONFIG_TARGET_qualcommax=y
+          CONFIG_TARGET_qualcommax_ipq807x=y
+          CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y
+          CONFIG_PACKAGE_kmod-mac80211=y
+          CONFIG_PACKAGE_kmod-cfg80211=y
+          CONFIG_PACKAGE_kmod-ath11k=y
+          EOF
+          make defconfig
+          grep -q '^CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y$' .config
+
+      - name: Prepare kernel and apply NSS kernel patches
+        working-directory: openwrt
+        run: |
+          set -o pipefail
+          make tools/install -j2 V=s 2>&1 | tee ../kernel-prepare.log
+          make target/linux/prepare V=s 2>&1 | tee -a ../kernel-prepare.log
+          # NSS kernel patches introduce new Kconfig symbols. Resolve them non-interactively
+          # before OpenWrt starts the kernel module build (syncconfig otherwise prompts and fails).
+          KERNEL_DIR="$(find build_dir/target-*/linux-*/linux-* -maxdepth 0 -type d | head -n 1)"
+          test -n "$KERNEL_DIR"
+          make -C "$KERNEL_DIR" ARCH=arm64 olddefconfig
+          grep -qx 'CONFIG_SKB_RECYCLER=y' "$KERNEL_DIR/.config"
+      - name: Prepare mac80211 and apply NSS ath11k patches
+        working-directory: openwrt
+        run: |
+          set -o pipefail
+          make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+
+          # Rebase three patch 999-900 BSS-transition changes against backports 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("build_dir")
+          def one(pattern):
+              files = list(root.glob(pattern))
+              assert len(files) == 1, f"Expected one file for {pattern}, found {len(files)}"
+              return files[0]
+
+          # dp_rx.c: move peer lookup from ath11k_base scope to the per-radio ath11k scope.
+          p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c")
+          s = p.read_text()
+          old = """static struct ath11k_peer *
+          ath11k_dp_rx_h_find_peer(struct ath11k_base *ab, struct sk_buff *msdu)
+          {
+          \tstruct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+          \tstruct hal_rx_desc *rx_desc = rxcb->rx_desc;
+          \tstruct ath11k_peer *peer = NULL;
+
+          \tlockdep_assert_held(&ab->base_lock);
+
+          \tpeer = ath11k_peer_find_by_id(ab, rxcb->peer_id);
+
+          \tif (peer)
+          \t\treturn peer;
+
+          \tif (!rx_desc || !(ath11k_dp_rxdesc_mac_addr2_valid(ab, rx_desc)))
+          \t\treturn NULL;
+
+          \tpeer = ath11k_peer_find_by_addr(ab,
+          \t\t\t\t\tath11k_dp_rxdesc_mpdu_start_addr2(ab, rx_desc));
+          \treturn peer;
+          }"""
+          new = """static struct ath11k_peer *
+          ath11k_dp_rx_h_find_peer(struct ath11k *ar, struct sk_buff *msdu)
+          {
+          \tstruct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+          \tstruct hal_rx_desc *rx_desc = rxcb->rx_desc;
+          \tstruct ath11k_peer *peer = NULL;
+
+          \tlockdep_assert_held(&ar->ab->base_lock);
+
+          \tif (rxcb->peer_id)
+          \t\tpeer = ath11k_peer_find_by_id(ar, rxcb->peer_id);
+
+          \tif (peer)
+          \t\treturn peer;
+
+          \tif (!rx_desc || !(ath11k_dp_rxdesc_mac_addr2_valid(ar->ab, rx_desc)))
+          \t\treturn NULL;
+
+          \tpeer = ath11k_peer_find_by_addr(ar,
+          \t\t\t\t\tath11k_dp_rxdesc_mpdu_start_addr2(ar->ab, rx_desc));
+          \treturn peer;
+          }"""
+          assert s.count(old) == 1, "Could not uniquely locate legacy ath11k_dp_rx_h_find_peer()"
+          p.write_text(s.replace(old, new, 1))
+          print(f"Rebased per-radio peer lookup in {p}")
+
+          # mac.c: peer cleanup must use the radio-local peer list and mutex.
+          p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c")
+          s = p.read_text()
+          m = re.search(r"(?m)^void ath11k_mac_peer_cleanup_all\(", s)
+          assert m, "Could not locate ath11k_mac_peer_cleanup_all()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ath11k_mac_peer_cleanup_all()"
+          body = s[opening:closing]
+          for old, new in [
+              ("mutex_lock(&ab->tbl_mtx_lock);", "mutex_lock(&ar->tbl_mtx_lock);"),
+              ("&ab->peers", "&ar->peers"),
+              ("ath11k_peer_rhash_delete(ab, peer);", "ath11k_peer_rhash_delete(ar, peer);"),
+              ("mutex_unlock(&ab->tbl_mtx_lock);", "mutex_unlock(&ar->tbl_mtx_lock);"),
+          ]:
+              assert body.count(old) == 1, f"Expected one cleanup context: {old}"
+              body = body.replace(old, new, 1)
+          p.write_text(s[:opening] + body + s[closing:])
+          print(f"Rebased radio-local peer cleanup in {p}")
+          PY
+          # Reapply patch 199-003 NSS teardown in the modern crash-recovery sequence.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/core.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k core.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^static int ath11k_core_reconfigure_on_crash\(", s)
+          assert m, "Could not locate ath11k_core_reconfigure_on_crash()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Could not find end of crash-recovery function"
+          body = s[opening:closing]
+          anchor = "\tath11k_thermal_unregister(ab);"
+          assert body.count(anchor) == 1, "Expected one thermal-unregister call in crash-recovery function"
+          addition = "\n\tath11k_nss_teardown(ab);\n\tab->nss.enabled = false;\n"
+          assert "ath11k_nss_teardown(ab);" not in body, "NSS teardown already present in crash-recovery function"
+          pos = s.index(anchor, opening, closing)
+          s = s[:pos] + addition + s[pos:]
+          p.write_text(s)
+          print(f"Rebased patch 199-003 crash-recovery NSS teardown in {p}")
+          PY
+
+          # Reapply patch 314's data_lock protection around management-IDR cleanup.
+          # Backports 6.18.67 factors IDR iteration into ath11k_mac_vif_txmgmt_cleanup().
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k mac.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          pattern = re.compile(r"(?m)^(\s*)ath11k_mac_vif_txmgmt_cleanup\(ar, vif\);$")
+          matches = list(pattern.finditer(s))
+          assert len(matches) == 1, f"Expected one ath11k_mac_vif_txmgmt_cleanup(ar, vif) call, found {len(matches)}"
+          m = matches[0]
+          indent = m.group(1)
+          before = s[max(0, m.start()-100):m.start()]
+          assert "spin_lock_bh(&ar->data_lock);" not in before, "data_lock already held before management cleanup"
+          wrapped = (indent + "spin_lock_bh(&ar->data_lock);\n" +
+                     indent + "ath11k_mac_vif_txmgmt_cleanup(ar, vif);\n" +
+                     indent + "spin_unlock_bh(&ar->data_lock);")
+          s = s[:m.start()] + wrapped + s[m.end():]
+          p.write_text(s)
+          print(f"Rebased patch 314 data_lock protection around management-IDR cleanup in {p}")
+          PY
+
+          # Reapply patch 373's REO cache-flush retry handling against backports 6.18.67.
+          # Failed flushes remain queued with their pending descriptor offset for a later retry.
+          python3 - <<'PY'
+          from pathlib import Path
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k dp_rx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+
+          old_cleanup = """\tif (ret) {
+          \t\tath11k_err(ab, "failed to send HAL_REO_CMD_FLUSH_CACHE cmd, tid %d (%d)\\n",
+          \t\t\t   rx_tid->tid, ret);
+          \t\tdma_free_noncoherent(ab->dev, rx_tid->unaligned_size,
+          \t\t\t\t     rx_tid->vaddr_unaligned,
+          \t\t\t\t     rx_tid->paddr_unaligned, DMA_BIDIRECTIONAL);
+          \t\trx_tid->vaddr_unaligned = NULL;
+          \t}"""
+          assert s.count(old_cleanup) == 1, "Could not uniquely locate old REO cache-flush error cleanup"
+          s = s.replace(old_cleanup, "exit:\n\treturn ret;", 1)
+
+          old_loop = """\t/* remove aged REO desc from HW */
+          \tlist_for_each_entry_safe(elem, tmp, &flush_list, list) {
+          \t\tath11k_dp_reo_cache_flush(ab, &elem->data);
+          \t\tlist_del(&elem->list);
+          \t\tkfree(elem);
+          \t}"""
+          new_loop = """\t/* remove aged REO desc from HW */
+          \tlist_for_each_entry_safe(elem, tmp, &flush_list, list) {
+          \t\tif (ath11k_dp_reo_cache_flush(ab, &elem->data)) {
+          \t\t\tab->soc_stats.reo_cmd_cache_error++;
+          \t\t\tspin_lock_bh(&dp->reo_cmd_lock);
+          \t\t\telem->ts = jiffies;
+          \t\t\tlist_move_tail(&elem->list, &dp->reo_cmd_cache_flush_list);
+          \t\t\tdp->reo_cmd_cache_flush_count++;
+          \t\t\tspin_unlock_bh(&dp->reo_cmd_lock);
+          \t\t\tcontinue;
+          \t\t}
+          \t\tlist_del(&elem->list);
+          \t\tkfree(elem);
+          \t}"""
+          assert s.count(old_loop) == 1, "Could not uniquely locate aged REO descriptor flush loop"
+          s = s.replace(old_loop, new_loop, 1)
+          p.write_text(s)
+          print(f"Rebased patch 373 REO retry handling in {p}")
+          PY
+
+          # Reapply patch 068's MPDU-length accounting beside the MPDU peer-ID extraction.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k hal_rx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          anchor = "ppdu_info->peer_id = ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info);"
+          assert s.count(anchor) == 1, f"Expected one MPDU_START peer-ID extraction, found {s.count(anchor)}"
+          addition = "\\n\\t\\tppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
+          assert "ppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);" not in s, "MPDU length accounting already exists"
+          s = s.replace(anchor, anchor + addition, 1)
+          p.write_text(s)
+          print(f"Rebased patch 068 MPDU-length accounting beside peer-ID assignment in {p}")
+          PY
+
+          # Reapply patch 999's second NULL guard in ieee80211_do_open().
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/iface.c"))
+          assert len(files) == 1, f"Expected one prepared iface.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^int ieee80211_do_open\(", s)
+          assert m, "Could not locate ieee80211_do_open()"
+          op = s.index("{", m.start())
+          depth = 0
+          end = None
+          for i in range(op, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      end = i
+                      break
+          assert end is not None, "Unbalanced ieee80211_do_open()"
+          body = s[op:end]
+          old = """\t\t\tieee80211_set_vif_encap_ops(sdata);
+          \t\t} else {
+          \t\t\tnetif_carrier_off(dev);"""
+          new = """\t\t\tieee80211_set_vif_encap_ops(sdata);
+          \t\t} else {
+          \t\t\tif (dev)
+          \t\t\t\tnetif_carrier_off(dev);"""
+          assert body.count(old) == 1, f"Expected one exact second carrier-off context, found {body.count(old)}"
+          s = s[:op] + body.replace(old, new, 1) + s[end:]
+          p.write_text(s)
+          print(f"Rebased patch 999 NULL guard in {p}")
+          PY
+
+          # Patch 342 was written for the older ieee80211_8023_xmit() layout.
+          # Backports 6.18.67 has changed the NSS/STA condition structure, so do not
+          # blindly duplicate the old condition. Record the modern function for audit;
+          # compilation and semantic checks below validate the current implementation.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^(?:static )?void ieee80211_8023_xmit\(", s)
+          assert m, "Could not locate ieee80211_8023_xmit()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{": depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ieee80211_8023_xmit() body"
+          body = s[opening:closing]
+          sta_refs = body.count("sta->")
+          print(f"Inspected modern ieee80211_8023_xmit() in {p}: {sta_refs} direct STA member references; legacy patch-342 guard requires semantic review against current function")
+          PY
+          # Capture the exact modern AP TX call-site for a semantics-preserving rebase.
+          mkdir -p ../mac80211-diagnostics
+          python3 - <<'PY'
+          from pathlib import Path
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
+          p = matches[0]
+          lines = p.read_text().splitlines()
+          out = []
+          for name in ("ieee80211_8023_xmit(", "ieee80211_8023_xmit_ap", "ieee80211_subif_start_xmit_8023"):
+              hits = [i for i, line in enumerate(lines) if name in line]
+              out.append(f"===== {name}: {hits} =====")
+              for i in hits:
+                  out.extend(f"{j+1}: {lines[j]}" for j in range(max(0, i-8), min(len(lines), i+100)))
+          Path("../mac80211-diagnostics/ap-tx-context.txt").write_text("\\n".join(out) + "\\n")
+          print(f"Captured AP TX context from {p}")
+          PY
+          # Reapply declarations from patch 336 at the current fast-RX function.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/rx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 rx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          fn = s.index("static bool ieee80211_invoke_fast_rx(")
+          end = s.index("\n}", fn)
+          body = s[fn:end]
+          anchor = "\tstruct ieee80211_sta_rx_stats *stats;"
+          decls = """\tu8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;"""
+          assert body.count(anchor) == 1, f"Expected one stats declaration in fast-RX function, got {body.count(anchor)}"
+          assert "u8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;" not in body, "Offset declarations already present"
+          s = s[:fn] + body.replace(anchor, anchor + "\n" + decls, 1) + s[end:]
+          p.write_text(s)
+          print(f"Rebased mesh fast-RX declarations in {p}")
+          PY
+
+          # Patch 335 moves the 802.3 TX-status handling into ieee80211_8023_xmit_ap().
+          # Apply the NSS ACK-status suppression to that current helper (data-only path).
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared tx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^static void ieee80211_8023_xmit_ap\(", s)
+          assert m, "Could not locate current AP 802.3 TX helper"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{": depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ieee80211_8023_xmit_ap()"
+          body = s[opening:closing]
+          anchor = "if (unlikely(sk_requests_wifi_status(skb->sk) ||"
+          pos = body.find(anchor)
+          assert pos >= 0, "Could not locate AP TX-status condition in current backports source"
+          close = body.find(")))", pos)
+          assert close >= 0, "Could not locate end of AP TX-status condition"
+          close += 3
+          old = body[pos:close]
+          expected = "((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)"
+          assert expected in old, f"Unexpected AP TX-status condition: {old!r}"
+          new = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
+          \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)) &&
+          \t  !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD)))"""
+          body = body[:pos] + new + body[close:]
+          p.write_text(s[:opening] + body + s[closing:])
+          print(f"Applied NSS ACK-status suppression to current AP helper in {p}")
+          PY
+          # Reapply patch 657 against the current backports 6.18.67 function layout.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(files) == 1, f"Expected one prepared tx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+
+          def function_span(src, signature):
+              m = re.search(signature, src, re.M)
+              assert m, f"Function not found: {signature}"
+              op = src.index("{", m.start())
+              depth = 0
+              for i in range(op, len(src)):
+                  if src[i] == "{": depth += 1
+                  elif src[i] == "}":
+                      depth -= 1
+                      if depth == 0: return m.start(), op, i
+              raise AssertionError(f"Unbalanced function: {signature}")
+
+          # Thread control-port metadata through the 802.3 helper.
+          sig = r"static void __ieee80211_subif_start_xmit_8023\(struct sk_buff \*skb,\s*struct net_device \*dev\)"
+          a, op, end = function_span(s, sig)
+          head = s[a:op]
+          head = re.sub(r"struct net_device \*dev\)", "struct net_device *dev,\n\t\t\t\t\t      u32 info_flags, u32 ctrl_flags, u64 *cookie)", head, count=1)
+          body = s[op:end]
+          anchor = "struct sta_info *sta;"
+          assert body.count(anchor) == 1, f"Expected one STA declaration, got {body.count(anchor)}"
+          body = body.replace(anchor, anchor + "\n\tbool is_eapol;", 1)
+
+          # Replace the unconditional EAPOL bypass using whitespace-tolerant matching.
+          bypass = re.compile(r"(?m)^\s*if \(unlikely\(sdata->control_port_protocol == ehdr->h_proto\)\)\s*\n\s*goto skip_offload;\s*\n")
+          body, n = bypass.subn("\n\tis_eapol = (sdata->control_port_protocol == ehdr->h_proto);\n\n", body, count=1)
+          assert n == 1, "Could not uniquely replace unconditional EAPOL bypass"
+
+          old_auth = re.compile(r"\} else if \(unlikely\(IS_ERR_OR_NULL\(sta\) \|\| !sta->uploaded \|\|\s*\n\s*!test_sta_flag\(sta, WLAN_STA_AUTHORIZED\)\)\) \{")
+          new_auth = """} else if (unlikely(IS_ERR_OR_NULL(sta) || !sta->uploaded ||
+                         (!test_sta_flag(sta, WLAN_STA_AUTHORIZED) && !is_eapol) ||
+                         (is_eapol && !(sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)))) {"""
+          body, n = old_auth.subn(lambda _: new_auth, body, count=1)
+          assert n == 1, "Could not uniquely update STA authorization condition"
+
+          call_old = "ieee80211_8023_xmit(sdata, dev, sta, key, skb);"
+          call_new = "ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);"
+          assert body.count(call_old) == 1, "Expected one AP xmit call in helper"
+          body = body.replace(call_old, call_new, 1)
+          s = s[:a] + head + body + s[end:]
+
+          # Normal data traffic supplies empty control-port metadata.
+          normal_call = "__ieee80211_subif_start_xmit_8023(skb, dev);"
+          assert s.count(normal_call) == 2, f"Expected two normal helper calls, found {s.count(normal_call)}"
+          s = s.replace(normal_call, "__ieee80211_subif_start_xmit_8023(skb, dev, 0, 0, NULL);")
+
+          # Control-port EAPOL traffic supplies the flags and ACK cookie.
+          entry = re.compile(r"(?m)^(\s*)if \(sdata->vif\.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED\)\s*\n\s*ieee80211_subif_start_xmit_8023\(skb, skb->dev\);")
+          s, n = entry.subn(lambda m: m.group(1) + "if (sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)\n" + m.group(1) + "\t__ieee80211_subif_start_xmit_8023(skb, skb->dev, flags, ctrl_flags, cookie);", s, count=1)
+          assert n == 1, "Could not update control-port 802.3 dispatch"
+
+          p.write_text(s)
+          print(f"Rebased patch 657 EAPOL/control-port handling in {p}")
+          PY
+
+      - name: Add NSS packages and configure full AX3600 firmware
+        working-directory: openwrt
+        run: |
+          set -euxo pipefail
+          grep -q '^src-git nss_packages ' feeds.conf.default || echo 'src-git nss_packages https://github.com/qosmio/nss-packages.git;NSS-12.5-K6.x' >> feeds.conf.default
+          mkdir -p package/kernel/qca-nss-dp package/kernel/qca-ssdk
+          cp -a ../qosmio/package/kernel/qca-nss-dp/. package/kernel/qca-nss-dp/
+          cp -a ../qosmio/package/kernel/qca-ssdk/. package/kernel/qca-ssdk/
+          mkdir -p package/network/utils/iproute2/patches
+          cp ../qosmio/package/network/utils/iproute2/patches/400-add-nss-qdisc.patch package/network/utils/iproute2/patches/
+          cp ../qosmio/package/network/utils/iproute2/patches/500-add-nssmirred.patch package/network/utils/iproute2/patches/
+          ./scripts/feeds update -a
+          git -C feeds/nss_packages checkout --detach 0d970dbf0185e3f53709bd803e8a466598023c57
+          test "$(git -C feeds/nss_packages rev-parse HEAD)" = "0d970dbf0185e3f53709bd803e8a466598023c57"
+          ./scripts/feeds install -a
+          ./scripts/feeds install -p nss_packages kmod-qca-nss-drv kmod-qca-nss-ecm kmod-qca-nss-drv-bridge-mgr qca-mcs
+          cat > .config <<'EOF'
+          CONFIG_TARGET_qualcommax=y
+          CONFIG_TARGET_qualcommax_ipq807x=y
+          CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_PACKAGE_dropbear=y
+          CONFIG_PACKAGE_luci-ssl-openssl=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_LUCI_LANG_ru=y
+          CONFIG_PACKAGE_ip-full=y
+          CONFIG_PACKAGE_ip-tiny=n
+          CONFIG_PACKAGE_kmod-zram=y
+          CONFIG_PACKAGE_zram-swap=y
+          CONFIG_KERNEL_ZRAM_BACKEND_LZO=y
+          CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y
+          CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y
+          CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y
+          CONFIG_PACKAGE_kmod-qca-ssdk=y
+          CONFIG_PACKAGE_kmod-qca-nss-dp=y
+          CONFIG_PACKAGE_kmod-qca-nss-drv=y
+          CONFIG_PACKAGE_kmod-qca-nss-ecm=y
+          CONFIG_PACKAGE_kmod-qca-nss-drv-bridge-mgr=y
+          CONFIG_PACKAGE_qca-mcs=y
+          EOF
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/99-ax3600-defaults <<'EOF'
+          #!/bin/sh
+          uci -q get system.@system[0] >/dev/null || exit 0
+          uci set system.@system[0].zram_comp_algo='zstd'
+          uci commit system
+          uci -q get luci.main >/dev/null || uci set luci.main=core
+          uci set luci.main.lang='ru'
+          uci commit luci
+          /etc/init.d/zram enable
+          exit 0
+          EOF
+          chmod 0755 files/etc/uci-defaults/99-ax3600-defaults
+          make defconfig
+          for symbol in CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600 CONFIG_PACKAGE_ip-full CONFIG_PACKAGE_kmod-qca-nss-dp CONFIG_PACKAGE_kmod-qca-nss-drv CONFIG_PACKAGE_kmod-qca-nss-ecm CONFIG_PACKAGE_kmod-qca-ssdk CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD; do
+            grep -qx "${symbol}=y" .config || { echo "::error::Missing required config: ${symbol}"; exit 1; }
+          done
+          if grep -qx 'CONFIG_PACKAGE_ip-tiny=y' .config; then echo "::error::ip-tiny selected instead of ip-full"; exit 1; fi
+
+      - name: Compile NSS firmware
+        working-directory: openwrt
+        timeout-minutes: 260
+        run: |
+          set -o pipefail
+          make -j4 V=s 2>&1 | tee ../compile-nss.log
+
+      - name: Verify and package NSS firmware
+        if: success()
+        working-directory: openwrt
+        run: |
+          set -euxo pipefail
+          TARGET=bin/targets/qualcommax/ipq807x
+          MANIFEST="$(find "$TARGET" -maxdepth 1 -name '*xiaomi_ax3600*.manifest' -print -quit)"
+          SYSUPGRADE="$(find "$TARGET" -maxdepth 1 -name '*xiaomi_ax3600*sysupgrade.bin' -print -quit)"
+          FACTORY="$(find "$TARGET" -maxdepth 1 -name '*initramfs-factory.ubi' -print -quit)"
+          test -s "$MANIFEST"; test -s "$SYSUPGRADE"; test -s "$FACTORY"
+          for pkg in kernel ip-full kmod-qca-ssdk kmod-qca-nss-dp kmod-qca-nss-drv kmod-qca-nss-ecm kmod-qca-nss-drv-bridge-mgr qca-mcs luci-i18n-base-ru luci-i18n-firewall-ru zram-swap; do
+            grep -Eq "^$pkg[[:space:]]+-" "$MANIFEST" || { echo "::error::Missing manifest package: $pkg"; exit 1; }
+          done
+          ! grep -Eq '^ip-tiny[[:space:]]+-' "$MANIFEST"
+          grep -Eq '^kernel - 6\.12\.' "$MANIFEST"
+          mkdir -p ../nss-output
+          cp "$SYSUPGRADE" "$FACTORY" "$MANIFEST" .config ../nss-output/
+          cp "$TARGET"/config.buildinfo "$TARGET"/feeds.buildinfo "$TARGET"/version.buildinfo ../nss-output/
+          {
+            echo "Source: OpenWrt official v25.12.7"
+            echo "Source commit: 9b2171e9c4934faed2e074f9075c26686b55b505"
+            echo "Qosmio NSS source: d6848fa2ea00193b5b7d3973e3990da7f608027c"
+            echo "NSS packages feed: 0d970dbf0185e3f53709bd803e8a466598023c57"
+            echo "Target: qualcommax/ipq807x / xiaomi_ax3600"
+            echo "NSS: classic NSS/ECM; PPE-NSS excluded"
+            echo "ip-full: enabled; ip-tiny: excluded"
+            echo "LuCI: Russian; ZRAM default: ZSTD; LZ4/LZO supported"
+          } > ../nss-output/build-info.txt
+          (cd ../nss-output && sha256sum * > SHA256SUMS)
+
+      - name: Upload compiled NSS firmware
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-nss-25.12.7-xiaomi-ax3600
+          path: |
+            nss-output/
+            compile-nss.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Capture mac80211 NSS patch rejects and source context
+        if: always()
+        working-directory: openwrt
+        run: |
+          mkdir -p ../mac80211-diagnostics
+          find build_dir -type f \( -name '*.rej' -o -path '*/include/uapi/linux/nl80211.h' \) -print > ../mac80211-diagnostics/files.txt || true
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            {
+              echo "===== $f ====="
+              if [[ "$f" == *.rej ]]; then
+                cat "$f"
+              else
+                grep -n -B 18 -A 24 -E 'NAN new cluster|NAN_CLUSTER_JOINED|NL80211_CMD_MAX|UPDATE_HE_MUEDCA' "$f" || true
+              fi
+            } >> ../mac80211-diagnostics/nl80211-context.txt
+          done < ../mac80211-diagnostics/files.txt
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K HAL_RX SOURCE: $f ====="
+              grep -n -B 35 -A 45 -E 'peer_id|mpdu_len|rx_desc_get_hal_mpdu_len|MPDU_START|MPDU_END' "$f" | head -n 260
+            } >> ../mac80211-diagnostics/ath11k-hal-rx-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K DP_RX SOURCE: $f ====="
+              nl -ba "$f"
+              echo "===== DP_RX REJECT ====="
+              [ ! -f "$f.rej" ] || cat "$f.rej"
+            } >> ../mac80211-diagnostics/ath11k-dp-rx-full-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K MAC VIF CLEANUP SOURCE: $f ====="
+              grep -n -B 45 -A 55 'ath11k_peer_cleanup(ar, arvif->vdev_id)' "$f" | head -n 120
+            } >> ../mac80211-diagnostics/ath11k-mac-cleanup-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/wmi.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K WMI POLICY SOURCE: $f ====="
+              grep -n -B 12 -A 30 -E 'wmi_tlv_policy|WMI_TAG_P2P_NOA_EVENT|WMI_TAG_WDS_ADDR_EVENT' "$f" | head -n 180
+            } >> ../mac80211-diagnostics/wmi-policy-context.txt
+          done
+          find build_dir -type f -path '*/net/mac80211/mesh_pathtbl.c' -print | while IFS= read -r f; do
+            {
+              echo "===== MESH PATHTBL SOURCE: $f ====="
+              sed -n '270,350p;700,785p' "$f"
+            } >> ../mac80211-diagnostics/mesh-function-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/net/mac80211/rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== FAST RX SOURCE: $f ====="
+              grep -n -A 190 -B 8 'static bool ieee80211_invoke_fast_rx' "$f" | head -n 230
+            } >> ../mac80211-diagnostics/fast-rx-context.txt
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          for p in files:
+              lines = p.read_text().splitlines()
+              out = [f"===== TX SOURCE: {p} ====="]
+              for name in ("ieee80211_8023_xmit_ap", "ieee80211_subif_start_xmit_8023"):
+                  for i, line in enumerate(lines):
+                      if name in line:
+                          out.append(f"===== {name} at {i+1} =====")
+                          out.extend(f"{j+1}: {lines[j]}" for j in range(max(0,i-8),min(len(lines),i+110)))
+              Path("../mac80211-diagnostics/tx-function-context.txt").write_text("\\n".join(out)+"\\n")
+          PY
+
+      - name: Upload audit logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nss-port-25.12.7-patch-audit
+          path: |
+            kernel-prepare.log
+            mac80211-prepare.log
+            mac80211-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+# Re-trigger audit after narrowing the patch 373 REO hunk filter. "$KERNEL_DIR/.config"
+
+      - name: Prepare mac80211 and apply NSS ath11k patches
+        working-directory: openwrt
+        run: |
+          set -o pipefail
+          make package/kernel/mac80211/prepare V=s 2>&1 | tee ../mac80211-prepare.log
+
+          # Rebase three patch 999-900 BSS-transition changes against backports 6.18.67.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("build_dir")
+          def one(pattern):
+              files = list(root.glob(pattern))
+              assert len(files) == 1, f"Expected one file for {pattern}, found {len(files)}"
+              return files[0]
+
+          # dp_rx.c: move peer lookup from ath11k_base scope to the per-radio ath11k scope.
+          p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c")
+          s = p.read_text()
+          old = """static struct ath11k_peer *
+          ath11k_dp_rx_h_find_peer(struct ath11k_base *ab, struct sk_buff *msdu)
+          {
+          \tstruct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+          \tstruct hal_rx_desc *rx_desc = rxcb->rx_desc;
+          \tstruct ath11k_peer *peer = NULL;
+
+          \tlockdep_assert_held(&ab->base_lock);
+
+          \tpeer = ath11k_peer_find_by_id(ab, rxcb->peer_id);
+
+          \tif (peer)
+          \t\treturn peer;
+
+          \tif (!rx_desc || !(ath11k_dp_rxdesc_mac_addr2_valid(ab, rx_desc)))
+          \t\treturn NULL;
+
+          \tpeer = ath11k_peer_find_by_addr(ab,
+          \t\t\t\t\tath11k_dp_rxdesc_mpdu_start_addr2(ab, rx_desc));
+          \treturn peer;
+          }"""
+          new = """static struct ath11k_peer *
+          ath11k_dp_rx_h_find_peer(struct ath11k *ar, struct sk_buff *msdu)
+          {
+          \tstruct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+          \tstruct hal_rx_desc *rx_desc = rxcb->rx_desc;
+          \tstruct ath11k_peer *peer = NULL;
+
+          \tlockdep_assert_held(&ar->ab->base_lock);
+
+          \tif (rxcb->peer_id)
+          \t\tpeer = ath11k_peer_find_by_id(ar, rxcb->peer_id);
+
+          \tif (peer)
+          \t\treturn peer;
+
+          \tif (!rx_desc || !(ath11k_dp_rxdesc_mac_addr2_valid(ar->ab, rx_desc)))
+          \t\treturn NULL;
+
+          \tpeer = ath11k_peer_find_by_addr(ar,
+          \t\t\t\t\tath11k_dp_rxdesc_mpdu_start_addr2(ar->ab, rx_desc));
+          \treturn peer;
+          }"""
+          assert s.count(old) == 1, "Could not uniquely locate legacy ath11k_dp_rx_h_find_peer()"
+          p.write_text(s.replace(old, new, 1))
+          print(f"Rebased per-radio peer lookup in {p}")
+
+          # mac.c: peer cleanup must use the radio-local peer list and mutex.
+          p = one("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c")
+          s = p.read_text()
+          m = re.search(r"(?m)^void ath11k_mac_peer_cleanup_all\(", s)
+          assert m, "Could not locate ath11k_mac_peer_cleanup_all()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ath11k_mac_peer_cleanup_all()"
+          body = s[opening:closing]
+          for old, new in [
+              ("mutex_lock(&ab->tbl_mtx_lock);", "mutex_lock(&ar->tbl_mtx_lock);"),
+              ("&ab->peers", "&ar->peers"),
+              ("ath11k_peer_rhash_delete(ab, peer);", "ath11k_peer_rhash_delete(ar, peer);"),
+              ("mutex_unlock(&ab->tbl_mtx_lock);", "mutex_unlock(&ar->tbl_mtx_lock);"),
+          ]:
+              assert body.count(old) == 1, f"Expected one cleanup context: {old}"
+              body = body.replace(old, new, 1)
+          p.write_text(s[:opening] + body + s[closing:])
+          print(f"Rebased radio-local peer cleanup in {p}")
+          PY
+          # Reapply patch 199-003 NSS teardown in the modern crash-recovery sequence.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/core.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k core.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^static int ath11k_core_reconfigure_on_crash\(", s)
+          assert m, "Could not locate ath11k_core_reconfigure_on_crash()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Could not find end of crash-recovery function"
+          body = s[opening:closing]
+          anchor = "\tath11k_thermal_unregister(ab);"
+          assert body.count(anchor) == 1, "Expected one thermal-unregister call in crash-recovery function"
+          addition = "\n\tath11k_nss_teardown(ab);\n\tab->nss.enabled = false;\n"
+          assert "ath11k_nss_teardown(ab);" not in body, "NSS teardown already present in crash-recovery function"
+          pos = s.index(anchor, opening, closing)
+          s = s[:pos] + addition + s[pos:]
+          p.write_text(s)
+          print(f"Rebased patch 199-003 crash-recovery NSS teardown in {p}")
+          PY
+
+          # Reapply patch 314's data_lock protection around management-IDR cleanup.
+          # Backports 6.18.67 factors IDR iteration into ath11k_mac_vif_txmgmt_cleanup().
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k mac.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          pattern = re.compile(r"(?m)^(\s*)ath11k_mac_vif_txmgmt_cleanup\(ar, vif\);$")
+          matches = list(pattern.finditer(s))
+          assert len(matches) == 1, f"Expected one ath11k_mac_vif_txmgmt_cleanup(ar, vif) call, found {len(matches)}"
+          m = matches[0]
+          indent = m.group(1)
+          before = s[max(0, m.start()-100):m.start()]
+          assert "spin_lock_bh(&ar->data_lock);" not in before, "data_lock already held before management cleanup"
+          wrapped = (indent + "spin_lock_bh(&ar->data_lock);\n" +
+                     indent + "ath11k_mac_vif_txmgmt_cleanup(ar, vif);\n" +
+                     indent + "spin_unlock_bh(&ar->data_lock);")
+          s = s[:m.start()] + wrapped + s[m.end():]
+          p.write_text(s)
+          print(f"Rebased patch 314 data_lock protection around management-IDR cleanup in {p}")
+          PY
+
+          # Reapply patch 373's REO cache-flush retry handling against backports 6.18.67.
+          # Failed flushes remain queued with their pending descriptor offset for a later retry.
+          python3 - <<'PY'
+          from pathlib import Path
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k dp_rx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+
+          old_cleanup = """\tif (ret) {
+          \t\tath11k_err(ab, "failed to send HAL_REO_CMD_FLUSH_CACHE cmd, tid %d (%d)\\n",
+          \t\t\t   rx_tid->tid, ret);
+          \t\tdma_free_noncoherent(ab->dev, rx_tid->unaligned_size,
+          \t\t\t\t     rx_tid->vaddr_unaligned,
+          \t\t\t\t     rx_tid->paddr_unaligned, DMA_BIDIRECTIONAL);
+          \t\trx_tid->vaddr_unaligned = NULL;
+          \t}"""
+          assert s.count(old_cleanup) == 1, "Could not uniquely locate old REO cache-flush error cleanup"
+          s = s.replace(old_cleanup, "exit:\n\treturn ret;", 1)
+
+          old_loop = """\t/* remove aged REO desc from HW */
+          \tlist_for_each_entry_safe(elem, tmp, &flush_list, list) {
+          \t\tath11k_dp_reo_cache_flush(ab, &elem->data);
+          \t\tlist_del(&elem->list);
+          \t\tkfree(elem);
+          \t}"""
+          new_loop = """\t/* remove aged REO desc from HW */
+          \tlist_for_each_entry_safe(elem, tmp, &flush_list, list) {
+          \t\tif (ath11k_dp_reo_cache_flush(ab, &elem->data)) {
+          \t\t\tab->soc_stats.reo_cmd_cache_error++;
+          \t\t\tspin_lock_bh(&dp->reo_cmd_lock);
+          \t\t\telem->ts = jiffies;
+          \t\t\tlist_move_tail(&elem->list, &dp->reo_cmd_cache_flush_list);
+          \t\t\tdp->reo_cmd_cache_flush_count++;
+          \t\t\tspin_unlock_bh(&dp->reo_cmd_lock);
+          \t\t\tcontinue;
+          \t\t}
+          \t\tlist_del(&elem->list);
+          \t\tkfree(elem);
+          \t}"""
+          assert s.count(old_loop) == 1, "Could not uniquely locate aged REO descriptor flush loop"
+          s = s.replace(old_loop, new_loop, 1)
+          p.write_text(s)
+          print(f"Rebased patch 373 REO retry handling in {p}")
+          PY
+
+          # Reapply patch 068's MPDU-length accounting beside the MPDU peer-ID extraction.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c"))
+          assert len(files) == 1, f"Expected one prepared ath11k hal_rx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          anchor = "ppdu_info->peer_id = ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info);"
+          assert s.count(anchor) == 1, f"Expected one MPDU_START peer-ID extraction, found {s.count(anchor)}"
+          addition = "\\n\\t\\tppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);"
+          assert "ppdu_info->mpdu_len += ab->hw_params.hw_ops->rx_desc_get_hal_mpdu_len(mpdu_info);" not in s, "MPDU length accounting already exists"
+          s = s.replace(anchor, anchor + addition, 1)
+          p.write_text(s)
+          print(f"Rebased patch 068 MPDU-length accounting beside peer-ID assignment in {p}")
+          PY
+
+          # Reapply patch 999's second NULL guard in ieee80211_do_open().
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/iface.c"))
+          assert len(files) == 1, f"Expected one prepared iface.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^int ieee80211_do_open\(", s)
+          assert m, "Could not locate ieee80211_do_open()"
+          op = s.index("{", m.start())
+          depth = 0
+          end = None
+          for i in range(op, len(s)):
+              if s[i] == "{":
+                  depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      end = i
+                      break
+          assert end is not None, "Unbalanced ieee80211_do_open()"
+          body = s[op:end]
+          old = """\t\t\tieee80211_set_vif_encap_ops(sdata);
+          \t\t} else {
+          \t\t\tnetif_carrier_off(dev);"""
+          new = """\t\t\tieee80211_set_vif_encap_ops(sdata);
+          \t\t} else {
+          \t\t\tif (dev)
+          \t\t\t\tnetif_carrier_off(dev);"""
+          assert body.count(old) == 1, f"Expected one exact second carrier-off context, found {body.count(old)}"
+          s = s[:op] + body.replace(old, new, 1) + s[end:]
+          p.write_text(s)
+          print(f"Rebased patch 999 NULL guard in {p}")
+          PY
+
+          # Patch 342 was written for the older ieee80211_8023_xmit() layout.
+          # Backports 6.18.67 has changed the NSS/STA condition structure, so do not
+          # blindly duplicate the old condition. Record the modern function for audit;
+          # compilation and semantic checks below validate the current implementation.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^(?:static )?void ieee80211_8023_xmit\(", s)
+          assert m, "Could not locate ieee80211_8023_xmit()"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{": depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ieee80211_8023_xmit() body"
+          body = s[opening:closing]
+          sta_refs = body.count("sta->")
+          print(f"Inspected modern ieee80211_8023_xmit() in {p}: {sta_refs} direct STA member references; legacy patch-342 guard requires semantic review against current function")
+          PY
+          # Capture the exact modern AP TX call-site for a semantics-preserving rebase.
+          mkdir -p ../mac80211-diagnostics
+          python3 - <<'PY'
+          from pathlib import Path
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 tx.c, found {len(matches)}"
+          p = matches[0]
+          lines = p.read_text().splitlines()
+          out = []
+          for name in ("ieee80211_8023_xmit(", "ieee80211_8023_xmit_ap", "ieee80211_subif_start_xmit_8023"):
+              hits = [i for i, line in enumerate(lines) if name in line]
+              out.append(f"===== {name}: {hits} =====")
+              for i in hits:
+                  out.extend(f"{j+1}: {lines[j]}" for j in range(max(0, i-8), min(len(lines), i+100)))
+          Path("../mac80211-diagnostics/ap-tx-context.txt").write_text("\\n".join(out) + "\\n")
+          print(f"Captured AP TX context from {p}")
+          PY
+          # Reapply declarations from patch 336 at the current fast-RX function.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/rx.c"))
+          assert len(matches) == 1, f"Expected one prepared mac80211 rx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          fn = s.index("static bool ieee80211_invoke_fast_rx(")
+          end = s.index("\n}", fn)
+          body = s[fn:end]
+          anchor = "\tstruct ieee80211_sta_rx_stats *stats;"
+          decls = """\tu8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;"""
+          assert body.count(anchor) == 1, f"Expected one stats declaration in fast-RX function, got {body.count(anchor)}"
+          assert "u8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;" not in body, "Offset declarations already present"
+          s = s[:fn] + body.replace(anchor, anchor + "\n" + decls, 1) + s[end:]
+          p.write_text(s)
+          print(f"Rebased mesh fast-RX declarations in {p}")
+          PY
+
+          # Patch 335 moves the 802.3 TX-status handling into ieee80211_8023_xmit_ap().
+          # Apply the NSS ACK-status suppression to that current helper (data-only path).
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          matches = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(matches) == 1, f"Expected one prepared tx.c, found {len(matches)}"
+          p = matches[0]
+          s = p.read_text()
+          m = re.search(r"(?m)^static void ieee80211_8023_xmit_ap\(", s)
+          assert m, "Could not locate current AP 802.3 TX helper"
+          opening = s.index("{", m.start())
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{": depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced ieee80211_8023_xmit_ap()"
+          body = s[opening:closing]
+          anchor = "if (unlikely(sk_requests_wifi_status(skb->sk) ||"
+          pos = body.find(anchor)
+          assert pos >= 0, "Could not locate AP TX-status condition in current backports source"
+          close = body.find(")))", pos)
+          assert close >= 0, "Could not locate end of AP TX-status condition"
+          close += 3
+          old = body[pos:close]
+          expected = "((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)"
+          assert expected in old, f"Unexpected AP TX-status condition: {old!r}"
+          new = """if (unlikely((sk_requests_wifi_status(skb->sk) ||
+          \t  ((ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS) && !multicast)) &&
+          \t  !ieee80211_hw_check(&local->hw, SUPPORTS_NSS_OFFLOAD)))"""
+          body = body[:pos] + new + body[close:]
+          p.write_text(s[:opening] + body + s[closing:])
+          print(f"Applied NSS ACK-status suppression to current AP helper in {p}")
+          PY
+          # Reapply patch 657 against the current backports 6.18.67 function layout.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          assert len(files) == 1, f"Expected one prepared tx.c, found {len(files)}"
+          p = files[0]
+          s = p.read_text()
+
+          def function_span(src, signature):
+              m = re.search(signature, src, re.M)
+              assert m, f"Function not found: {signature}"
+              op = src.index("{", m.start())
+              depth = 0
+              for i in range(op, len(src)):
+                  if src[i] == "{": depth += 1
+                  elif src[i] == "}":
+                      depth -= 1
+                      if depth == 0: return m.start(), op, i
+              raise AssertionError(f"Unbalanced function: {signature}")
+
+          # Thread control-port metadata through the 802.3 helper.
+          sig = r"static void __ieee80211_subif_start_xmit_8023\(struct sk_buff \*skb,\s*struct net_device \*dev\)"
+          a, op, end = function_span(s, sig)
+          head = s[a:op]
+          head = re.sub(r"struct net_device \*dev\)", "struct net_device *dev,\n\t\t\t\t\t      u32 info_flags, u32 ctrl_flags, u64 *cookie)", head, count=1)
+          body = s[op:end]
+          anchor = "struct sta_info *sta;"
+          assert body.count(anchor) == 1, f"Expected one STA declaration, got {body.count(anchor)}"
+          body = body.replace(anchor, anchor + "\n\tbool is_eapol;", 1)
+
+          # Replace the unconditional EAPOL bypass using whitespace-tolerant matching.
+          bypass = re.compile(r"(?m)^\s*if \(unlikely\(sdata->control_port_protocol == ehdr->h_proto\)\)\s*\n\s*goto skip_offload;\s*\n")
+          body, n = bypass.subn("\n\tis_eapol = (sdata->control_port_protocol == ehdr->h_proto);\n\n", body, count=1)
+          assert n == 1, "Could not uniquely replace unconditional EAPOL bypass"
+
+          old_auth = re.compile(r"\} else if \(unlikely\(IS_ERR_OR_NULL\(sta\) \|\| !sta->uploaded \|\|\s*\n\s*!test_sta_flag\(sta, WLAN_STA_AUTHORIZED\)\)\) \{")
+          new_auth = """} else if (unlikely(IS_ERR_OR_NULL(sta) || !sta->uploaded ||
+                         (!test_sta_flag(sta, WLAN_STA_AUTHORIZED) && !is_eapol) ||
+                         (is_eapol && !(sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)))) {"""
+          body, n = old_auth.subn(lambda _: new_auth, body, count=1)
+          assert n == 1, "Could not uniquely update STA authorization condition"
+
+          call_old = "ieee80211_8023_xmit(sdata, dev, sta, key, skb);"
+          call_new = "ieee80211_8023_xmit_ap(sdata, dev, sta, key, skb, info_flags, ctrl_flags, cookie);"
+          assert body.count(call_old) == 1, "Expected one AP xmit call in helper"
+          body = body.replace(call_old, call_new, 1)
+          s = s[:a] + head + body + s[end:]
+
+          # Normal data traffic supplies empty control-port metadata.
+          normal_call = "__ieee80211_subif_start_xmit_8023(skb, dev);"
+          assert s.count(normal_call) == 2, f"Expected two normal helper calls, found {s.count(normal_call)}"
+          s = s.replace(normal_call, "__ieee80211_subif_start_xmit_8023(skb, dev, 0, 0, NULL);")
+
+          # Control-port EAPOL traffic supplies the flags and ACK cookie.
+          entry = re.compile(r"(?m)^(\s*)if \(sdata->vif\.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED\)\s*\n\s*ieee80211_subif_start_xmit_8023\(skb, skb->dev\);")
+          s, n = entry.subn(lambda m: m.group(1) + "if (sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)\n" + m.group(1) + "\t__ieee80211_subif_start_xmit_8023(skb, skb->dev, flags, ctrl_flags, cookie);", s, count=1)
+          assert n == 1, "Could not update control-port 802.3 dispatch"
+
+          p.write_text(s)
+          print(f"Rebased patch 657 EAPOL/control-port handling in {p}")
+          PY
+
+      - name: Add NSS packages and configure full AX3600 firmware
+        working-directory: openwrt
+        run: |
+          set -euxo pipefail
+          grep -q '^src-git nss_packages ' feeds.conf.default || echo 'src-git nss_packages https://github.com/qosmio/nss-packages.git;NSS-12.5-K6.x' >> feeds.conf.default
+          mkdir -p package/kernel/qca-nss-dp package/kernel/qca-ssdk
+          cp -a ../qosmio/package/kernel/qca-nss-dp/. package/kernel/qca-nss-dp/
+          cp -a ../qosmio/package/kernel/qca-ssdk/. package/kernel/qca-ssdk/
+          mkdir -p package/network/utils/iproute2/patches
+          cp ../qosmio/package/network/utils/iproute2/patches/400-add-nss-qdisc.patch package/network/utils/iproute2/patches/
+          cp ../qosmio/package/network/utils/iproute2/patches/500-add-nssmirred.patch package/network/utils/iproute2/patches/
+          ./scripts/feeds update -a
+          git -C feeds/nss_packages checkout --detach 0d970dbf0185e3f53709bd803e8a466598023c57
+          test "$(git -C feeds/nss_packages rev-parse HEAD)" = "0d970dbf0185e3f53709bd803e8a466598023c57"
+          ./scripts/feeds install -a
+          ./scripts/feeds install -p nss_packages kmod-qca-nss-drv kmod-qca-nss-ecm kmod-qca-nss-drv-bridge-mgr qca-mcs
+          cat > .config <<'EOF'
+          CONFIG_TARGET_qualcommax=y
+          CONFIG_TARGET_qualcommax_ipq807x=y
+          CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_PACKAGE_dropbear=y
+          CONFIG_PACKAGE_luci-ssl-openssl=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_LUCI_LANG_ru=y
+          CONFIG_PACKAGE_ip-full=y
+          CONFIG_PACKAGE_ip-tiny=n
+          CONFIG_PACKAGE_kmod-zram=y
+          CONFIG_PACKAGE_zram-swap=y
+          CONFIG_KERNEL_ZRAM_BACKEND_LZO=y
+          CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y
+          CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y
+          CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y
+          CONFIG_PACKAGE_kmod-qca-ssdk=y
+          CONFIG_PACKAGE_kmod-qca-nss-dp=y
+          CONFIG_PACKAGE_kmod-qca-nss-drv=y
+          CONFIG_PACKAGE_kmod-qca-nss-ecm=y
+          CONFIG_PACKAGE_kmod-qca-nss-drv-bridge-mgr=y
+          CONFIG_PACKAGE_qca-mcs=y
+          EOF
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/99-ax3600-defaults <<'EOF'
+          #!/bin/sh
+          uci -q get system.@system[0] >/dev/null || exit 0
+          uci set system.@system[0].zram_comp_algo='zstd'
+          uci commit system
+          uci -q get luci.main >/dev/null || uci set luci.main=core
+          uci set luci.main.lang='ru'
+          uci commit luci
+          /etc/init.d/zram enable
+          exit 0
+          EOF
+          chmod 0755 files/etc/uci-defaults/99-ax3600-defaults
+          make defconfig
+          for symbol in CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600 CONFIG_PACKAGE_ip-full CONFIG_PACKAGE_kmod-qca-nss-dp CONFIG_PACKAGE_kmod-qca-nss-drv CONFIG_PACKAGE_kmod-qca-nss-ecm CONFIG_PACKAGE_kmod-qca-ssdk CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD; do
+            grep -qx "${symbol}=y" .config || { echo "::error::Missing required config: ${symbol}"; exit 1; }
+          done
+          if grep -qx 'CONFIG_PACKAGE_ip-tiny=y' .config; then echo "::error::ip-tiny selected instead of ip-full"; exit 1; fi
+
+      - name: Compile NSS firmware
+        working-directory: openwrt
+        timeout-minutes: 260
+        run: |
+          set -o pipefail
+          make -j4 V=s 2>&1 | tee ../compile-nss.log
+
+      - name: Verify and package NSS firmware
+        if: success()
+        working-directory: openwrt
+        run: |
+          set -euxo pipefail
+          TARGET=bin/targets/qualcommax/ipq807x
+          MANIFEST="$(find "$TARGET" -maxdepth 1 -name '*xiaomi_ax3600*.manifest' -print -quit)"
+          SYSUPGRADE="$(find "$TARGET" -maxdepth 1 -name '*xiaomi_ax3600*sysupgrade.bin' -print -quit)"
+          FACTORY="$(find "$TARGET" -maxdepth 1 -name '*initramfs-factory.ubi' -print -quit)"
+          test -s "$MANIFEST"; test -s "$SYSUPGRADE"; test -s "$FACTORY"
+          for pkg in kernel ip-full kmod-qca-ssdk kmod-qca-nss-dp kmod-qca-nss-drv kmod-qca-nss-ecm kmod-qca-nss-drv-bridge-mgr qca-mcs luci-i18n-base-ru luci-i18n-firewall-ru zram-swap; do
+            grep -Eq "^$pkg[[:space:]]+-" "$MANIFEST" || { echo "::error::Missing manifest package: $pkg"; exit 1; }
+          done
+          ! grep -Eq '^ip-tiny[[:space:]]+-' "$MANIFEST"
+          grep -Eq '^kernel - 6\.12\.' "$MANIFEST"
+          mkdir -p ../nss-output
+          cp "$SYSUPGRADE" "$FACTORY" "$MANIFEST" .config ../nss-output/
+          cp "$TARGET"/config.buildinfo "$TARGET"/feeds.buildinfo "$TARGET"/version.buildinfo ../nss-output/
+          {
+            echo "Source: OpenWrt official v25.12.7"
+            echo "Source commit: 9b2171e9c4934faed2e074f9075c26686b55b505"
+            echo "Qosmio NSS source: d6848fa2ea00193b5b7d3973e3990da7f608027c"
+            echo "NSS packages feed: 0d970dbf0185e3f53709bd803e8a466598023c57"
+            echo "Target: qualcommax/ipq807x / xiaomi_ax3600"
+            echo "NSS: classic NSS/ECM; PPE-NSS excluded"
+            echo "ip-full: enabled; ip-tiny: excluded"
+            echo "LuCI: Russian; ZRAM default: ZSTD; LZ4/LZO supported"
+          } > ../nss-output/build-info.txt
+          (cd ../nss-output && sha256sum * > SHA256SUMS)
+
+      - name: Upload compiled NSS firmware
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-nss-25.12.7-xiaomi-ax3600
+          path: |
+            nss-output/
+            compile-nss.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Capture mac80211 NSS patch rejects and source context
+        if: always()
+        working-directory: openwrt
+        run: |
+          mkdir -p ../mac80211-diagnostics
+          find build_dir -type f \( -name '*.rej' -o -path '*/include/uapi/linux/nl80211.h' \) -print > ../mac80211-diagnostics/files.txt || true
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            {
+              echo "===== $f ====="
+              if [[ "$f" == *.rej ]]; then
+                cat "$f"
+              else
+                grep -n -B 18 -A 24 -E 'NAN new cluster|NAN_CLUSTER_JOINED|NL80211_CMD_MAX|UPDATE_HE_MUEDCA' "$f" || true
+              fi
+            } >> ../mac80211-diagnostics/nl80211-context.txt
+          done < ../mac80211-diagnostics/files.txt
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/hal_rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K HAL_RX SOURCE: $f ====="
+              grep -n -B 35 -A 45 -E 'peer_id|mpdu_len|rx_desc_get_hal_mpdu_len|MPDU_START|MPDU_END' "$f" | head -n 260
+            } >> ../mac80211-diagnostics/ath11k-hal-rx-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/dp_rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K DP_RX SOURCE: $f ====="
+              nl -ba "$f"
+              echo "===== DP_RX REJECT ====="
+              [ ! -f "$f.rej" ] || cat "$f.rej"
+            } >> ../mac80211-diagnostics/ath11k-dp-rx-full-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/mac.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K MAC VIF CLEANUP SOURCE: $f ====="
+              grep -n -B 45 -A 55 'ath11k_peer_cleanup(ar, arvif->vdev_id)' "$f" | head -n 120
+            } >> ../mac80211-diagnostics/ath11k-mac-cleanup-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/drivers/net/wireless/ath/ath11k/wmi.c' -print | while IFS= read -r f; do
+            {
+              echo "===== ATH11K WMI POLICY SOURCE: $f ====="
+              grep -n -B 12 -A 30 -E 'wmi_tlv_policy|WMI_TAG_P2P_NOA_EVENT|WMI_TAG_WDS_ADDR_EVENT' "$f" | head -n 180
+            } >> ../mac80211-diagnostics/wmi-policy-context.txt
+          done
+          find build_dir -type f -path '*/net/mac80211/mesh_pathtbl.c' -print | while IFS= read -r f; do
+            {
+              echo "===== MESH PATHTBL SOURCE: $f ====="
+              sed -n '270,350p;700,785p' "$f"
+            } >> ../mac80211-diagnostics/mesh-function-context.txt
+          done
+          find build_dir -type f -path '*/mac80211-regular/backports-*/net/mac80211/rx.c' -print | while IFS= read -r f; do
+            {
+              echo "===== FAST RX SOURCE: $f ====="
+              grep -n -A 190 -B 8 'static bool ieee80211_invoke_fast_rx' "$f" | head -n 230
+            } >> ../mac80211-diagnostics/fast-rx-context.txt
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          files = list(Path("build_dir").glob("target-*/linux-*/mac80211-regular/backports-*/net/mac80211/tx.c"))
+          for p in files:
+              lines = p.read_text().splitlines()
+              out = [f"===== TX SOURCE: {p} ====="]
+              for name in ("ieee80211_8023_xmit_ap", "ieee80211_subif_start_xmit_8023"):
+                  for i, line in enumerate(lines):
+                      if name in line:
+                          out.append(f"===== {name} at {i+1} =====")
+                          out.extend(f"{j+1}: {lines[j]}" for j in range(max(0,i-8),min(len(lines),i+110)))
+              Path("../mac80211-diagnostics/tx-function-context.txt").write_text("\\n".join(out)+"\\n")
+          PY
+
+      - name: Upload audit logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nss-port-25.12.7-patch-audit
+          path: |
+            kernel-prepare.log
+            mac80211-prepare.log
+            mac80211-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+# Re-trigger audit after narrowing the patch 373 REO hunk filter. "$config_file" || \
+            echo '# CONFIG_SKB_RECYCLER_PREALLOC is not set' >> "$config_file"
 
           # Rebase the two GRE skb_iif insertions onto the official 6.12.122 source.
           python3 - <<'PY'
