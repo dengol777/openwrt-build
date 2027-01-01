@@ -1047,7 +1047,7 @@ jobs:
         working-directory: openwrt
         run: |
           set -euxo pipefail
-          grep -q '^src-git nss_packages ' feeds.conf.default || echo 'src-git nss_packages https://github.com/qosmio/nss-packages.git;0d970dbf0185e3f53709bd803e8a466598023c57' >> feeds.conf.default
+          grep -q '^src-git nss_packages ' feeds.conf.default || echo 'src-git nss_packages https://github.com/qosmio/nss-packages.git;NSS-12.5-K6.x' >> feeds.conf.default
           mkdir -p package/kernel/qca-nss-dp package/kernel/qca-ssdk
           cp -a ../qosmio/package/kernel/qca-nss-dp/. package/kernel/qca-nss-dp/
           cp -a ../qosmio/package/kernel/qca-ssdk/. package/kernel/qca-ssdk/
@@ -1055,6 +1055,8 @@ jobs:
           cp ../qosmio/package/network/utils/iproute2/patches/400-add-nss-qdisc.patch package/network/utils/iproute2/patches/
           cp ../qosmio/package/network/utils/iproute2/patches/500-add-nssmirred.patch package/network/utils/iproute2/patches/
           ./scripts/feeds update -a
+          git -C feeds/nss_packages checkout --detach 0d970dbf0185e3f53709bd803e8a466598023c57
+          test "$(git -C feeds/nss_packages rev-parse HEAD)" = "0d970dbf0185e3f53709bd803e8a466598023c57"
           ./scripts/feeds install -a
           ./scripts/feeds install -p nss_packages kmod-qca-nss-drv kmod-qca-nss-ecm kmod-qca-nss-drv-bridge-mgr qca-mcs
           cat > .config <<'EOF'
