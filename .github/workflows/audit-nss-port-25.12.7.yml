@@ -937,13 +937,22 @@ jobs:
           p = matches[0]
           s = p.read_text()
           fn = s.index("static bool ieee80211_invoke_fast_rx(")
-          end = s.index("\n}", fn)
-          body = s[fn:end]
-          anchor = "\tstruct ieee80211_sta_rx_stats *stats;"
-          decls = """\tu8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;"""
-          assert body.count(anchor) == 1, f"Expected one stats declaration in fast-RX function, got {body.count(anchor)}"
-          assert "u8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;" not in body, "Offset declarations already present"
-          s = s[:fn] + body.replace(anchor, anchor + "\n" + decls, 1) + s[end:]
+          opening = s.index("{", fn)
+          depth = 0
+          closing = None
+          for i in range(opening, len(s)):
+              if s[i] == "{": depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      closing = i
+                      break
+          assert closing is not None, "Unbalanced fast-RX function"
+          body = s[opening + 1:closing]
+          decl = "u8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;"
+          body = re.sub(r"(?m)^\\s*" + re.escape(decl) + r"\\s*\\n", "", body)
+          assert "da_offs" not in body and "sa_offs" not in body, "Unexpected existing fast-RX offset references"
+          s = s[:opening + 1] + "\\n\\t" + decl + s[opening + 1:]
           p.write_text(s)
           print(f"Rebased mesh fast-RX declarations in {p}")
           PY
