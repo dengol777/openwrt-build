@@ -950,8 +950,8 @@ jobs:
           assert closing is not None, "Unbalanced fast-RX function"
           body = s[opening + 1:closing]
           decl = "u8 da_offs = fast_rx->da_offs, sa_offs = fast_rx->sa_offs;"
-          body = re.sub(r"(?m)^\\s*" + re.escape(decl) + r"\\s*\\n", "", body)
-          assert "da_offs" not in body and "sa_offs" not in body, "Unexpected existing fast-RX offset references"
+          # Existing uses of da_offs/sa_offs are expected; only avoid duplicate declarations.
+          assert decl not in body, "Fast-RX offset declarations already exist"
           s = s[:opening + 1] + "\\n\\t" + decl + s[opening + 1:]
           p.write_text(s)
           print(f"Rebased mesh fast-RX declarations in {p}")
