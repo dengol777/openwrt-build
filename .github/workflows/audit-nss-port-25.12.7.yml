@@ -96,8 +96,11 @@ jobs:
             fi
             echo "$setting" >> "$config_file"
           done
-          # Keep the new NSS recycler preallocation option explicitly disabled for non-interactive Kconfig.
-          if ! grep -q '^# CONFIG_SKB_RECYCLER_PREALLOC is not set          # Rebase the two GRE skb_iif insertions onto the official 6.12.122 source.
+          # Keep the NSS recycler preallocation option disabled for non-interactive Kconfig.
+          if ! grep -q '^# CONFIG_SKB_RECYCLER_PREALLOC is not set$' "$config_file"; then
+            echo '# CONFIG_SKB_RECYCLER_PREALLOC is not set' >> "$config_file"
+          fi
+          # Rebase the two GRE skb_iif insertions onto the official 6.12.122 source.
           python3 - <<'PY'
           from pathlib import Path
           p = Path("openwrt/target/linux/qualcommax/patches-6.12/0600-1-qca-nss-ecm-support-CORE.patch")
