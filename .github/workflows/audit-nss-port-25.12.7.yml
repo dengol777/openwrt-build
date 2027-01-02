@@ -477,7 +477,7 @@ jobs:
                   while j < len(lines) and not lines[j].startswith(("@@ ", "--- a/")):
                       j += 1
                   block = "".join(lines[i:j])
-                  if line.startswith("@@ -755,24 +805,21") or line.startswith("@@ -798,13 +868,20"):
+                  if "ath11k_dp_reo_cache_flush" in block and "pending_desc_size" in block:
                       removed.append(line.strip())
                       i = j
                       continue
